@@ -3,6 +3,8 @@
  */
 import { Address, getAddress } from "viem";
 import {
+  getAnnouncerAddress,
+  getStealthRelayerAddress,
   getAssetConfig,
   getEntrypointAddress,
   getFeeReceiverAddress,
@@ -29,6 +31,8 @@ import { uniswapProvider } from "../providers/index.js";
 import { WRAPPED_NATIVE_TOKEN_ADDRESS } from "../providers/uniswap/constants.js";
 import { Withdrawal, WithdrawalProof } from "@0xbow/privacy-pools-core-sdk";
 import { privateKeyToAccount } from "viem/accounts";
+import { decodeStealthWithdrawalData, stealthDataProblem } from "../stealth.js";
+import { Hex } from "viem";
 
 /**
  * Class representing the Privacy Pool Relayer, responsible for processing withdrawal requests.
@@ -83,6 +87,8 @@ export class PrivacyPoolRelayer {
       const response = await this.broadcastWithdrawal(req, chainId);
       // const response = { hash: "0x" }
 
+      const txAnnounce = await this.announceIfStealth(req, chainId, response);
+
       let txSwap;
       if (extraGas) {
         txSwap = await this.swapForNativeAndFund(req.scope, req.withdrawal, req.proof, chainId, response.hash);
@@ -94,6 +100,7 @@ export class PrivacyPoolRelayer {
         success: true,
         txHash: response.hash,
         txSwap,
+        txAnnounce,
         timestamp,
         requestId,
       };
@@ -197,8 +204,17 @@ export class PrivacyPoolRelayer {
   protected async broadcastWithdrawal(
     withdrawal: WithdrawalPayload,
     chainId: number,
-  ): Promise<{ hash: string; }> {
+  ): Promise<{ hash: string; announced?: boolean; }> {
     try {
+      const stealthRelayer = decodeStealthWithdrawalData(withdrawal.withdrawal.data as Hex)
+        ? getStealthRelayerAddress(chainId)
+        : undefined;
+      if (stealthRelayer) {
+        const { hash } = await this.web3Provider.relayAndAnnounce(
+          chainId, stealthRelayer as Hex, withdrawal.withdrawal, withdrawal.proof, withdrawal.scope,
+        );
+        return { hash, announced: true };
+      }
       return await this.sdkProvider.broadcastWithdrawal(withdrawal, chainId);
     } catch (error) {
       if (isViemError(error)) {
@@ -208,6 +224,25 @@ export class PrivacyPoolRelayer {
         throw RelayerError.unknown("Something went wrong while broadcasting Tx");
       }
     }
+  }
+
+  /**
+   * Stealth withdrawals without the periphery: once the relay tx is mined, announce through the ERC-5564
+   * Announcer from the relayer signer. Not atomic: if this second tx fails, the funds are already at the
+   * stealth address and the announcement can be re-sent by anyone from the public calldata.
+   */
+  protected async announceIfStealth(
+    req: WithdrawalPayload,
+    chainId: number,
+    relay: { hash: string; announced?: boolean },
+  ): Promise<string | undefined> {
+    const stealth = decodeStealthWithdrawalData(req.withdrawal.data as Hex);
+    if (!stealth || relay.announced) return undefined;
+    await this.web3Provider.client(chainId).waitForTransactionReceipt({ hash: relay.hash as Hex });
+    const { hash } = await this.web3Provider.announce(
+      chainId, getAnnouncerAddress(chainId) as Hex, stealth.recipient, stealth.announcement,
+    );
+    return hash;
   }
 
   /**
@@ -272,6 +307,19 @@ export class PrivacyPoolRelayer {
     }
 
     const { assetAddress } = await this.sdkProvider.scopeData(wp.scope, chainId);
+
+    let stealth;
+    try {
+      stealth = decodeStealthWithdrawalData(withdrawalData);
+    } catch {
+      throw WithdrawalValidationError.invalidWithdrawalAbi({ name: "StealthData", message: "stealth announcement does not decode" });
+    }
+    if (stealth) {
+      const problem = stealthDataProblem(stealth, { asset: assetAddress, withdrawnValue: proofSignals.withdrawnValue });
+      if (problem) {
+        throw WithdrawalValidationError.invalidWithdrawalAbi({ name: "StealthData", message: problem });
+      }
+    }
 
     // Get asset configuration for this chain and asset
     const assetConfig = getAssetConfig(chainId, assetAddress);

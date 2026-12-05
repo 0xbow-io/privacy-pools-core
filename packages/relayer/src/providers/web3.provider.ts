@@ -6,6 +6,8 @@ import {
 } from "../config/index.js";
 import { FeeCommitment } from "../interfaces/relayer/common.js";
 import { createChainObject } from "../utils.js";
+import { Erc5564AnnouncerAbi, formatWithdrawProof, StealthAnnouncement, StealthRelayerAbi } from "../stealth.js";
+import { Withdrawal, WithdrawalProof } from "@0xbow/privacy-pools-core-sdk";
 
 interface IWeb3Provider {
   client(chainId: number): PublicClient;
@@ -115,6 +117,44 @@ export class Web3Provider implements IWeb3Provider {
       },
       signature: signedRelayerCommitment
     });
+  }
+
+  /**
+   * Stealth path, one tx: relay through the StealthRelayer periphery, which announces in the same tx.
+   */
+  async relayAndAnnounce(
+    chainId: number,
+    stealthRelayer: Hex,
+    withdrawal: Withdrawal,
+    proof: WithdrawalProof,
+    scope: bigint,
+  ): Promise<{ hash: Hex }> {
+    const signer = this.signer(chainId);
+    const { request } = await this.client(chainId).simulateContract({
+      address: stealthRelayer,
+      abi: StealthRelayerAbi,
+      functionName: "relayAndAnnounce",
+      account: signer.account!,
+      args: [withdrawal as { processooor: Hex; data: Hex }, formatWithdrawProof(proof as never), scope],
+    });
+    const hash = await signer.writeContract(request);
+    return { hash };
+  }
+
+  /**
+   * Stealth path, two txs: announce a withdrawal that was already relayed through the Entrypoint.
+   */
+  async announce(chainId: number, announcer: Hex, stealthAddress: Hex, a: StealthAnnouncement): Promise<{ hash: Hex }> {
+    const signer = this.signer(chainId);
+    const { request } = await this.client(chainId).simulateContract({
+      address: announcer,
+      abi: Erc5564AnnouncerAbi,
+      functionName: "announce",
+      account: signer.account!,
+      args: [a.schemeId, stealthAddress, a.ephemeralPubKey, a.metadata],
+    });
+    const hash = await signer.writeContract(request);
+    return { hash };
   }
 
 }

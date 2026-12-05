@@ -1,0 +1,22 @@
+* contracts: Entrypoint 0xa513E6E4b8f2a923D98304ec87F64353C4D5C853, ETH pool 0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6, token pool 0x8A791620dd6260079BF849Dc5567aDC3F2FdC318, StealthRelayer 0xA51c1fc2f0D1a1b8494Ed1FE312d7C3a78Ed91C0, token 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9, PermitSweeper 0x5FbDB2315678afecb367f032d93F642f64180aa3, Announcer 0x55649E01B5Df198D18D95b5cc5051630cfD45564, ERC-6538 0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538 (runtime code copied from the canonical Sepolia deployments)
+* receiver registered (scheme 1): 0x90F79bf6EB2c4f870365E785982E1f101E93b906 -> st:eth:0x03bc7a2cb1b43672...
+* receiver registered (scheme 3, ERC-8441): 0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65, 1250 byte meta-address, registerKeys gas 964725
+* deposits: 10000000000000000000 + 5000000000000000000 wei ETH and 1000 USD Test into the pools as Poseidon commitments, local state trees match on-chain roots, ASP root over the three labels set
+* real proof (eth): snarkjs Groth16 in 6873 ms, verified off-chain, context = hash of the stealth withdrawal
+* wallet (ETH): one-time address 0xD13FCc8c256cbE13615985007f91b39152EB66ab, announcement bound into the proof context
+* relayer swaps the ephemeral key: reverted (the forge test pins it to ContextMismatch)
+* relayer swaps the recipient and forges the context signal: reverted by the Groth16 verifier (forge test pins it to InvalidProof)
+* relayed + announced in 1 tx: gas 521833 (incl. on-chain Groth16 verify), 1 announcement, stealth ETH 1980000000000000000, nullifier spent true
+* real proof (tok): snarkjs Groth16 in 1403 ms, verified off-chain, context = hash of the stealth withdrawal
+* wallet (ERC-20): one-time address 0x8B37483fEC45fCA1133a78d6F53a84245A49aec2
+* relayed then announced (2 txs): gas 528923 + 29157, stealth USD 247500000000000000000, stealth ETH 0
+* real proof (pq): snarkjs Groth16 in 1658 ms, verified off-chain, context = hash of the stealth withdrawal
+* wallet (ETH, scheme 3): one-time address 0x36b4Bfe09CD9A46EdD9bF5b5d6806C1D066742C4, ephemeral key 1121 bytes, withdrawal data 1504 bytes, all bound into the proof context
+* relayer flips one ML-KEM ciphertext byte: reverted (context mismatch)
+* relayed + announced in 1 tx (scheme 3): gas 548525 (incl. on-chain Groth16 verify and the 1121 byte announcement), stealth ETH 1980000000000000000
+* receiver scan (scheme 1): 3 announcements, 2 are mine: ETH 1980000000000000000, 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9 247500000000000000000
+* receiver scan (scheme 3, ERC-8441): 1 scheme 3 announcements, 1 is mine (ETH 1980000000000000000), found in 6 ms, one-time key recovered and checked against the address
+* ETH moved out by the one-time key: inbox ETH 1979978080181709000
+* ETH moved out by the scheme 3 one-time key: tx 0x0640f7b80843460c51dc6c7600fc6642a98960fca4aba7cc4c63fefbc41d4806, left at stealth 0
+* permit sweep (0 ETH at stealth): gas 130122 paid by relayer, inbox USD 246500000000000000000, left at stealth 0
+E2E OK

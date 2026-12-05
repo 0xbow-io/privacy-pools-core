@@ -57,6 +57,10 @@ export const zChainConfig = z.object({
   fee_receiver_address: zAddress.optional(),
   signer_private_key: zPkey.optional(),
   entrypoint_address: zAddress.optional(),
+  /** Optional StealthRelayer periphery. If set, stealth withdrawals are relayed and announced in one tx. */
+  stealth_relayer_address: zAddress.optional(),
+  /** ERC-5564 Announcer. Defaults to the canonical 0x55649E01B5Df198D18D95b5cc5051630cfD45564. */
+  erc5564_announcer_address: zAddress.optional(),
   supported_assets: z.array(zAssetConfig).optional(),
   native_currency: zNativeCurrency.optional(),
 });
