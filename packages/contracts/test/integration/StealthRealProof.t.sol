@@ -57,6 +57,14 @@ contract IntegrationStealthRealProof is IntegrationUtils {
   bytes internal constant _EPH_PUB = hex'0379cc9a6af9d816bc02cdad69aea1eb9f55b43e5fa0331e86f99c3698442d555d';
   bytes1 internal constant _VIEW_TAG = 0xc1;
 
+  // ERC-8441 scheme 3 (ML-KEM-768 + secp256k1) vector from erc8441-ts: master = keccak256("privacy-pools stealth withdrawal ERC-8441 test vector, never funded"),
+  // fixed esk and encapsulation randomness. The receiver's scanner finds it and the recovered key controls the address.
+  // ephemeralPubKey is epk (33 B) || ML-KEM-768 ciphertext (1088 B) = 1121 B.
+  address internal constant _STEALTH_PQ = 0xD06c4839668c2D48D64fc81fEeb729B7379a3beD;
+  bytes internal constant _EPH_PUB_PQ =
+    hex'02e5d883c83e33097990ba80629286212784ce5442c9ff47b00023fb6187cb0b47542b40676a4ea981bd1ae9ce9a5592dfbe5d943c5a6802d4fbaeeb8ebd7290f6ba2b5e6c4b846c10baf3d9dfe6cdad36f65dd73ce490a165fb462eb6a75d02efc2cfcadb62d8f3dddb4f4d4767ce4584a3800f5bce9e3637011263ec82ccc8150fffd38bc16a3b31d525b275ab4a1a98964b28e8e9ec74a42c8d11aa2f0bff979ec3f8aee63351da1c79289d68c46c6f213cf5c61ee13a400f53a33e6fda81aac4726cb28cd48ce90675bbb3ca01b8fb9eb965a08188ce5bf919cadfa4fc4649999f6dac5355c6aae4fb889e009940e725ead228a97ea5f3022593135f83061d1fc36bc230ecb613e4c0fb2b92592f4e35b2428c2395b216715fa390dd43a02259e3cb4a3083b280b3afc3931a6b0e1e0659b8f5e002a5bad814cc3e70d71f149c63039f5aae851d1a24b9ce7e9855944cf29a5b3adf2966e52820c016913c804bab38b98f09e5e95d2a82e04c7c02fa527cc9bec5b78aa9bae88251339666d3471ce06d018c40eefb28086f41836fb976341a38597eb60f537609554acd0fb52d0ea2c609aafa4542590ea09dbd38c2bac138797aebb92b8c094ef847ab18949a9e3fe0e4583ebd2782d24381ec9e91f7034e97f6f1ae02527e885032d4b0722b135ef7c6feab76c4ba7ff5ba23979c0d9d1275b3cc3e31e67c2c875ac17ec89b054520899817c979333ad2f0058d77baa5fcbd91f29c146bc5dc2aadf4f9c6ac9d6ce9606d7db4efd49452c07a3ff22373812037bb2aaf8f760056f8f57977dc70244193d46eeeb1151200a9e1ccd650009e90f17b784e60aba803f92f6db72e54cabdb6bcf87671e5374a977c6e752763e7ff48703713d36f8a6258573f8fea8eae5b3662b73ad24a77747e35678b5659832cc323a89eebb8034d8ec507e346e709d0b04e99302e95f97a671c3b051fbd067a518b39dcced6d77dea4318d20408792a010b43cd45ba5ccdb3c796cbd09fc82d5abca09d2f9ce847e92eac042b61a0c0b50d11a24b554bb83d31c3ba06e0a6448feec3a8f4125797bf8b21a25f8e197fda1fc0417b2ac8d4adcec50a9a364352b01ff0decd08e40069d910672908b015e13b6669502d97c02e04f946cbc1bc32b68f74ca8b71a9d9457c65b1ce204e362bffeee8ac2b786e0cd072e3778c2217852291a68e7fb1e9c9b3f642369ec78d39fafcc70d0529411b1806c7c30d7dc738645505126325eff65e2fb941db6a86f6a97b74aa7331d44adc68e706e1ce2786c11f8e7ed4b1dfbf388587859e2c8ba799b2f6437ad243db48d937bdce0f563db200e2547a6505f8c8b078bd8abae7051a72b9797155764f0b41594a9f7e9b166b1cf2d6c351cf716c54e13a591e69759300bb4fe3b13a2ca2c66fbded2ddc96852ab733e6ce182ebde8191084a9b055f98644fdf823913caf1d16e60d9c1b77641731cc24f329ca492e3ed56e30c81bdc72779674fbe3e7dc982404d6ae0261538bdaa01e07983f4b66f06883926a8e43f3a6f19c2adde6f305ca84122a9ca6562ed93786a012997bd0ca';
+  bytes1 internal constant _VIEW_TAG_PQ = 0x0d;
+
   uint256 internal constant _VETTING_FEE_BPS = 100;
   uint256 internal constant _RELAY_FEE_BPS = 100;
   uint256 internal constant _MAX_RELAY_FEE_BPS = 500;
@@ -114,6 +122,19 @@ contract IntegrationStealthRealProof is IntegrationUtils {
       IEntrypoint.RelayData({recipient: _STEALTH, feeRecipient: _feeRecipient, relayFeeBPS: _RELAY_FEE_BPS}),
       IStealthRelayer.StealthAnnouncement({
         schemeId: 1, ephemeralPubKey: _EPH_PUB, metadata: _metadata(_asset, _deductFee(_withdrawn, _RELAY_FEE_BPS))
+      })
+    );
+  }
+
+  function _stealthDataPq(bytes memory _ephPub, uint256 _withdrawn) internal view returns (bytes memory) {
+    return abi.encode(
+      IEntrypoint.RelayData({recipient: _STEALTH_PQ, feeRecipient: _feeRecipient, relayFeeBPS: _RELAY_FEE_BPS}),
+      IStealthRelayer.StealthAnnouncement({
+        schemeId: 3,
+        ephemeralPubKey: _ephPub,
+        metadata: abi.encodePacked(
+          _VIEW_TAG_PQ, bytes4(0xeeeeeeee), Constants.NATIVE_ASSET, _deductFee(_withdrawn, _RELAY_FEE_BPS)
+        )
       })
     );
   }
@@ -282,6 +303,54 @@ contract IntegrationStealthRealProof is IntegrationUtils {
     _stealthRelayer.relayAndAnnounce(_w2, _p2, _scope);
 
     assertEq(_STEALTH.balance, _deductFee(_first, _RELAY_FEE_BPS) + _deductFee(_second, _RELAY_FEE_BPS));
+  }
+
+  /// @notice ERC-8441 scheme 3: the 1121 byte hybrid announcement is bound by the real proof and announced in the same tx
+  function test_RealProof_Erc8441Scheme3StealthWithdrawal() public {
+    Commitment memory _c = _deposit(true, 10 ether, 'pq-1');
+    uint256 _withdrawn = 3 ether;
+    IPrivacyPool.Withdrawal memory _w =
+      IPrivacyPool.Withdrawal(address(_entrypoint), _stealthDataPq(_EPH_PUB_PQ, _withdrawn));
+    ProofLib.WithdrawProof memory _p = _realProof(_ethPool, _w, _c, _withdrawn, 'pq-1');
+    uint256 _afterFee = _deductFee(_withdrawn, _RELAY_FEE_BPS);
+    assertEq(_EPH_PUB_PQ.length, 1121, 'epk || ct');
+
+    vm.expectEmit(true, true, true, true, address(_announcer));
+    emit Announcement(
+      3,
+      _STEALTH_PQ,
+      address(_stealthRelayer),
+      _EPH_PUB_PQ,
+      abi.encodePacked(_VIEW_TAG_PQ, bytes4(0xeeeeeeee), Constants.NATIVE_ASSET, _afterFee)
+    );
+
+    uint256 _scope = _ethPool.SCOPE();
+    vm.prank(_relayer);
+    uint256 _gas = gasleft();
+    _stealthRelayer.relayAndAnnounce(_w, _p, _scope);
+    emit log_named_uint('relayAndAnnounce gas (real Groth16 verify, ETH, scheme 3)', _gas - gasleft());
+
+    assertEq(_STEALTH_PQ.balance, _afterFee, 'one-time address got the withdrawal');
+    assertEq(_feeRecipient.balance, _withdrawn - _afterFee, 'fee recipient got the relay fee');
+    assertTrue(_ethPool.nullifierHashes(_p.pubSignals[1]), 'nullifier spent');
+  }
+
+  /// @notice One flipped byte in the ML-KEM ciphertext would make the receiver's decapsulation miss the payment
+  function test_RealProof_RevertWhen_Scheme3CiphertextFlipped() public {
+    Commitment memory _c = _deposit(true, 5 ether, 'pq-2');
+    uint256 _withdrawn = 1 ether;
+    IPrivacyPool.Withdrawal memory _w =
+      IPrivacyPool.Withdrawal(address(_entrypoint), _stealthDataPq(_EPH_PUB_PQ, _withdrawn));
+    ProofLib.WithdrawProof memory _p = _realProof(_ethPool, _w, _c, _withdrawn, 'pq-2');
+
+    bytes memory _flipped = bytes.concat(_EPH_PUB_PQ);
+    _flipped[600] = _flipped[600] ^ 0xff; // inside the 1088 byte ciphertext
+    _w.data = _stealthDataPq(_flipped, _withdrawn);
+
+    uint256 _scope = _ethPool.SCOPE();
+    vm.prank(_relayer);
+    vm.expectRevert(IPrivacyPool.ContextMismatch.selector);
+    _stealthRelayer.relayAndAnnounce(_w, _p, _scope);
   }
 
   /// @notice Swapping the ephemeral key (pointing the receiver's scan elsewhere) fails the context check

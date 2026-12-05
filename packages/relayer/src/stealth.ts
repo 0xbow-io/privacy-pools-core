@@ -13,6 +13,8 @@ import { Address, decodeAbiParameters, encodeAbiParameters, getAddress, Hex, isH
 /** Canonical ERC-5564 Announcer (CREATE2, same address on every chain it is deployed on). */
 export const ERC5564_ANNOUNCER: Address = "0x55649E01B5Df198D18D95b5cc5051630cfD45564";
 export const SCHEME_SECP256K1 = 1n;
+/** ERC-8441 hybrid ML-KEM-768 + secp256k1 */
+export const SCHEME_HYBRID_MLKEM768 = 3n;
 export const ETH_SELECTOR = "0xeeeeeeee";
 export const ERC20_TRANSFER_SELECTOR = "0xa9059cbb";
 export const NATIVE_ASSET: Address = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
@@ -139,6 +141,12 @@ export function stealthDataProblem(
     if (size(ephemeralPubKey) !== 33) return "scheme 1 needs a 33 byte compressed ephemeral public key";
     const prefix = ephemeralPubKey.slice(2, 4);
     if (prefix !== "02" && prefix !== "03") return "ephemeral public key is not a compressed secp256k1 point";
+  }
+  if (schemeId === SCHEME_HYBRID_MLKEM768) {
+    // ERC-8441: epk (33 B compressed secp256k1) || ML-KEM-768 ciphertext (1088 B)
+    if (size(ephemeralPubKey) !== 1121) return "scheme 3 needs a 1121 byte ephemeral key (epk || ML-KEM-768 ciphertext)";
+    const prefix = ephemeralPubKey.slice(2, 4);
+    if (prefix !== "02" && prefix !== "03") return "scheme 3 epk is not a compressed secp256k1 point";
   }
   if (size(metadata) === 0) return "metadata must start with the view tag";
   if (size(metadata) >= 57) {

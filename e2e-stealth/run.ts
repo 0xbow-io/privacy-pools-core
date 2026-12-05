@@ -1,4 +1,6 @@
-// Anvil end-to-end: Privacy Pools withdrawal to a one-time ERC-5564 address (LOCAL ONLY, throwaway anvil keys).
+// End-to-end: Privacy Pools withdrawal to a one-time ERC-5564 address, scheme 1 (secp256k1) and ERC-8441 scheme 3
+// (ML-KEM-768 + secp256k1). Runs on local anvil (public anvil dev keys) or, with SEPOLIA=1, deploys a fresh test
+// instance on Sepolia with a gitignored demo key (e2e-stealth/.sepolia-demo.key). Any other chain id is refused.
 //
 // Real code: Entrypoint, PrivacyPoolSimple/Complex, StealthRelayer (this PR), relayer src/stealth.ts (this PR),
 // @ephmoney/stealth-receive 0.3.0 (meta-address, derivation, scan, permit sweep).
@@ -8,27 +10,38 @@
 // The ERC-5564 Announcer and ERC-6538 Registry are etched at their canonical addresses.
 //
 // Run: anvil --port 8571 &  then  npx tsx e2e-stealth/run.ts
+// Sepolia: SEPOLIA=1 RPC=<sepolia rpc> npx tsx e2e-stealth/run.ts   (never prints a key)
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import {
   createPublicClient, createWalletClient, encodeAbiParameters, encodeFunctionData, getAddress, http, keccak256,
-  encodePacked, parseAbi, parseEventLogs, type Hex,
+  decodeAbiParameters, encodePacked, hexToBytes, parseAbi, parseEventLogs, size, toHex, type Hex,
 } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
-import { foundry } from "viem/chains";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { foundry, sepolia } from "viem/chains";
+import {
+  bindScanner, decodeAnnouncementLog, decodeStealthMetaAddressResult, deriveKeys, encodeRegisterKeys as encodeRegisterKeys3,
+  encodeStealthMetaAddressOf, generateStealthAddress, scanAnnouncements as scanAnnouncements3, spendKey,
+} from "/workspace/t876/erc8441-ts/src/index.ts";
 import {
   ANNOUNCER, REGISTRY, announcementLogFilter, buildPermitSweep, encodeRegisterKeys, generateStealthKeys,
   prepareStealthTarget, resolveMetaAddress, scanAnnouncements,
 } from "/workspace/tacit_stealth_spec/sdk/src/index.ts";
 import {
-  amountAfterFee, encodeStealthWithdrawalData, decodeStealthWithdrawalData, Erc5564AnnouncerAbi, NATIVE_ASSET,
+  amountAfterFee, buildStealthMetadata, encodeStealthWithdrawalData, decodeStealthWithdrawalData, Erc5564AnnouncerAbi, NATIVE_ASSET,
   StealthRelayerAbi, stealthDataProblem,
 } from "../packages/relayer/src/stealth.ts";
 import {
   Circuits, PrivacyPoolSDK, calculateContext, generateMerkleProof, getCommitment, hashPrecommitment,
 } from "../packages/relayer/node_modules/@0xbow/privacy-pools-core-sdk/dist/node/index.mjs";
 
-const RPC = process.env.RPC || "http://127.0.0.1:8571";
+const SEPOLIA = process.env.SEPOLIA === "1";
+const RPC = process.env.RPC || (SEPOLIA ? "https://ethereum-sepolia-rpc.publicnode.com" : "http://127.0.0.1:8571");
+const CHAIN = SEPOLIA ? sepolia : foundry;
+const EXPLORER = SEPOLIA && !/127\.0\.0\.1|localhost/.test(RPC) ? "https://sepolia.etherscan.io" : ""; // no links on a local fork
+// on anvil the Announcer and Registry get the canonical runtime code read from Sepolia (stubs if offline)
+const SEPOLIA_READ_RPC = process.env.SEPOLIA_READ_RPC || "https://ethereum-sepolia-rpc.publicnode.com";
 const ROOT = "/workspace/vit/privacy-pools";
 const CONTRACTS = `${ROOT}/packages/contracts`;
 const SDK_OUT = "/workspace/tacit_stealth_spec/sdk/contracts/out";
@@ -42,17 +55,28 @@ const ANVIL = [
   "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a",
   "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6",
 ] as const;
-const [OWNER, ALICE, RELAYER, RECEIVER] = ANVIL.map((k) => privateKeyToAccount(k));
-const INBOX = getAddress("0x00000000000000000000000000000000000c0ffe");
+const ANVIL_PQ_RECEIVER = "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a" as const; // anvil dev key 4
+const DEMO_KEY = SEPOLIA ? (readFileSync(`${import.meta.dirname}/.sepolia-demo.key`, "utf8").trim() as Hex) : undefined;
+// Sepolia: owner, depositor and relayer are the one demo key; the two receivers are fresh throwaway keys
+const [OWNER, ALICE, RELAYER] = SEPOLIA ? [0, 1, 2].map(() => privateKeyToAccount(DEMO_KEY!)) : ANVIL.slice(0, 3).map((k) => privateKeyToAccount(k));
+const RECEIVER = privateKeyToAccount(SEPOLIA ? generatePrivateKey() : ANVIL[3]);
+const RECEIVER_PQ = privateKeyToAccount(SEPOLIA ? generatePrivateKey() : ANVIL_PQ_RECEIVER);
+const INBOX = SEPOLIA ? OWNER.address : getAddress("0x00000000000000000000000000000000000c0ffe");
+const UNIT = SEPOLIA ? 10n ** 15n : 10n ** 18n; // 0.001 ETH on Sepolia, 1 ETH on anvil
 
-const pub = createPublicClient({ chain: foundry, transport: http(RPC) });
-const wallet = (acct: ReturnType<typeof privateKeyToAccount>) => createWalletClient({ account: acct, chain: foundry, transport: http(RPC) });
+const pub = createPublicClient({ chain: CHAIN, transport: http(RPC) });
+const wallet = (acct: ReturnType<typeof privateKeyToAccount>) => createWalletClient({ account: acct, chain: CHAIN, transport: http(RPC) });
+const txLinks: string[] = [];
+const link = (label: string, hash: Hex) => { if (EXPLORER) txLinks.push(`${label}: ${EXPLORER}/tx/${hash}`); };
 const step = (s: string, x = "") => console.log(`* ${s}${x ? ": " + x : ""}`);
 const art = (p: string) => JSON.parse(readFileSync(p, "utf8"));
-async function send(acct: ReturnType<typeof privateKeyToAccount>, to: Hex | undefined, data: Hex, value = 0n, gas = 3_000_000n, gasPrice?: bigint) {
+// gas: estimated with a 25% margin unless given (Sepolia runs EIP-8037 state gas, so fixed limits from anvil are too low)
+async function send(acct: ReturnType<typeof privateKeyToAccount>, to: Hex | undefined, data: Hex, value = 0n, gas?: bigint, gasPrice?: bigint) {
+  gas ??= ((await pub.estimateGas({ account: acct.address, to, data, value } as never)) * 125n) / 100n;
   const hash = await wallet(acct).sendTransaction({ to, data, value, gas, ...(gasPrice ? { gasPrice } : {}) } as never);
   const r = await pub.waitForTransactionReceipt({ hash });
   if (r.status !== "success") throw new Error(`reverted: ${hash}`);
+  link(`tx ${txLinks.length + 1}`, hash);
   return r;
 }
 async function sendExpectRevert(acct: ReturnType<typeof privateKeyToAccount>, to: Hex, data: Hex) {
@@ -68,27 +92,63 @@ const ep = parseAbi([
   "function relay((address processooor, bytes data), (uint256[2] pA, uint256[2][2] pB, uint256[2] pC, uint256[8] pubSignals), uint256)",
 ]);
 const poolAbi = parseAbi(["function currentRoot() view returns (uint256)", "function nonce() view returns (uint256)", "function nullifierHashes(uint256) view returns (bool)"]);
-const h = (s: string) => BigInt(keccak256(new TextEncoder().encode(s))) % FIELD;
+// deterministic secrets on anvil; on a public testnet they get a fresh random salt so nobody can recompute them
+const SALT = SEPOLIA ? `-${randomBytes(32).toString("hex")}` : "";
+const h = (s: string) => BigInt(keccak256(new TextEncoder().encode(s + SALT))) % FIELD;
 
 // 0. contracts
 const chainId = BigInt(await pub.getChainId());
-await pub.request({ method: "anvil_setCode" as never, params: [ANNOUNCER, art(`${STUBS_OUT}/Announcer.json`).deployedBytecode.object] as never });
-await pub.request({ method: "anvil_setCode" as never, params: [REGISTRY, art(`${STUBS_OUT}/Registry.json`).deployedBytecode.object] as never });
+if (chainId !== (SEPOLIA ? 11155111n : 31337n)) throw new Error(`refusing chain id ${chainId}`);
+let canonicalCode = "stub";
+if (SEPOLIA) {
+  for (const a of [ANNOUNCER, REGISTRY]) if (((await pub.getCode({ address: a as Hex })) ?? "0x") === "0x") throw new Error(`no code at ${a}`);
+  canonicalCode = "canonical Sepolia deployments";
+  const need = 40n * 10n ** 15n;
+  const bal = await pub.getBalance({ address: OWNER.address });
+  if (bal < need) throw new Error(`demo address ${OWNER.address} has ${bal} wei, fund it with at least ${need} wei of Sepolia ETH`);
+} else {
+  try {
+    const read = createPublicClient({ chain: sepolia, transport: http(SEPOLIA_READ_RPC) });
+    const codes = await Promise.all([ANNOUNCER, REGISTRY].map((a) => read.getCode({ address: a as Hex })));
+    if (codes.some((c) => !c || c === "0x")) throw new Error("empty");
+    for (const [i, a] of [ANNOUNCER, REGISTRY].entries()) await pub.request({ method: "anvil_setCode" as never, params: [a, codes[i]] as never });
+    canonicalCode = "runtime code copied from the canonical Sepolia deployments";
+  } catch {
+    await pub.request({ method: "anvil_setCode" as never, params: [ANNOUNCER, art(`${STUBS_OUT}/Announcer.json`).deployedBytecode.object] as never });
+    await pub.request({ method: "anvil_setCode" as never, params: [REGISTRY, art(`${STUBS_OUT}/Registry.json`).deployedBytecode.object] as never });
+  }
+}
+const fromBlock = await pub.getBlockNumber();
+const demoStart = SEPOLIA ? await pub.getBalance({ address: OWNER.address }) : 0n;
 const SWEEPER = getAddress((await send(OWNER, undefined, art(`${SDK_OUT}/PermitSweeper.sol/PermitSweeper.json`).bytecode.object)).contractAddress!);
 mkdirSync(`${CONTRACTS}/deployments`, { recursive: true });
-execFileSync("forge", ["script", "test/e2e/StealthLocal.s.sol:StealthLocal", "--rpc-url", RPC, "--private-key", ANVIL[0], "--broadcast", "--slow"], {
+// the key goes to forge through the environment, never on the command line
+const DEPLOY_OUT = SEPOLIA ? "stealth-sepolia.json" : "stealth-e2e.json";
+execFileSync("forge", ["script", "test/e2e/StealthLocal.s.sol:StealthLocal", "--rpc-url", RPC, "--broadcast", "--slow"], {
   cwd: CONTRACTS, stdio: ["ignore", "ignore", "inherit"],
-  env: { ...process.env, ANNOUNCER, FOUNDRY_REMAPPINGS: "lean-imt/=../../node_modules/@zk-kit/leanimtsol/" },
+  env: { ...process.env, ANNOUNCER, DEPLOYER_KEY: SEPOLIA ? DEMO_KEY! : ANVIL[0], DEPLOY_OUT, FOUNDRY_REMAPPINGS: "lean-imt/=../../node_modules/@zk-kit/leanimtsol/" },
 });
-const D = art(`${CONTRACTS}/deployments/stealth-e2e.json`);
+const D = art(`${CONTRACTS}/deployments/${DEPLOY_OUT}`);
 const TOKEN = getAddress(D.token);
 const ENTRYPOINT = getAddress(D.entrypoint), STEALTH_RELAYER = getAddress(D.stealthRelayer);
-step("contracts", `Entrypoint ${ENTRYPOINT}, ETH pool ${D.ethPool}, token pool ${D.tokenPool}, StealthRelayer ${STEALTH_RELAYER}, token ${TOKEN}, PermitSweeper ${SWEEPER}, Announcer ${ANNOUNCER}, ERC-6538 ${REGISTRY}`);
+step("contracts", `Entrypoint ${ENTRYPOINT}, ETH pool ${D.ethPool}, token pool ${D.tokenPool}, StealthRelayer ${STEALTH_RELAYER}, token ${TOKEN}, PermitSweeper ${SWEEPER}, Announcer ${ANNOUNCER}, ERC-6538 ${REGISTRY} (${canonicalCode})`);
 
-// 1. receiver: scheme 1 keys, registers the meta-address on ERC-6538 from its public account
-const keys = generateStealthKeys();
-await send(RECEIVER, REGISTRY as Hex, encodeRegisterKeys(keys.metaAddress) as Hex);
-step("receiver registered", `${RECEIVER.address} -> st:eth:${keys.metaAddress.slice(0, 18)}...`);
+// 1. receivers register their meta-addresses on ERC-6538 from their public accounts
+const keys = generateStealthKeys(); // scheme 1 (secp256k1)
+const pqKeys = deriveKeys(new Uint8Array(randomBytes(32))); // ERC-8441 scheme 3: 1250 byte meta-address from a 32 byte master
+const reg1 = encodeRegisterKeys(keys.metaAddress) as Hex, reg3 = encodeRegisterKeys3(pqKeys.metaAddress, 3);
+if (SEPOLIA) {
+  // fresh receivers get exactly enough for their registerKeys (2x the estimate at the current max fee)
+  const { maxFeePerGas } = await pub.estimateFeesPerGas();
+  for (const [r, data] of [[RECEIVER, reg1], [RECEIVER_PQ, reg3]] as const) {
+    const g = await pub.estimateGas({ account: r.address, to: REGISTRY as Hex, data });
+    await send(OWNER, r.address, "0x", ((g * 125n) / 100n) * maxFeePerGas * 2n);
+  }
+}
+await send(RECEIVER, REGISTRY as Hex, reg1);
+step("receiver registered (scheme 1)", `${RECEIVER.address} -> st:eth:${keys.metaAddress.slice(0, 18)}...`);
+const rReg3 = await send(RECEIVER_PQ, REGISTRY as Hex, reg3);
+step("receiver registered (scheme 3, ERC-8441)", `${RECEIVER_PQ.address}, ${pqKeys.metaAddress.length} byte meta-address, registerKeys gas ${rReg3.gasUsed}`);
 
 // 2. Alice deposits ETH and tokens; the ASP postman publishes a root
 // Real commitments: label = keccak256(scope, nonce) % p, commitment = Poseidon(value, label, Poseidon(nullifier, secret))
@@ -108,7 +168,8 @@ async function realDeposit(pool: Hex, scope: bigint, amount: bigint, tag: string
   aspLeaves.push(label);
   return commitment;
 }
-const cEth = await realDeposit(getAddress(D.ethPool), BigInt(D.ethScope), 10n ** 19n, "eth");
+const cEth = await realDeposit(getAddress(D.ethPool), BigInt(D.ethScope), 10n * UNIT, "eth");
+const cPq = await realDeposit(getAddress(D.ethPool), BigInt(D.ethScope), 5n * UNIT, "pq");
 await send(OWNER, TOKEN, encodeFunctionData({ abi: erc20, functionName: "mint", args: [ALICE.address, 10n ** 24n] }));
 await send(ALICE, TOKEN, encodeFunctionData({ abi: erc20, functionName: "approve", args: [ENTRYPOINT, 10n ** 21n] }));
 const cTok = await realDeposit(getAddress(D.tokenPool), BigInt(D.tokenScope), 10n ** 21n, "tok");
@@ -119,7 +180,7 @@ for (const [pool, leaves] of Object.entries(stateLeaves)) {
   const onchain = await pub.readContract({ address: pool as Hex, abi: poolAbi, functionName: "currentRoot" });
   if (generateMerkleProof(leaves, leaves[0]).root !== onchain) throw new Error("state root mirror");
 }
-step("deposits", "10 ETH and 1000 USD Test into the pools as Poseidon commitments, local state trees match on-chain roots, ASP root over both labels set");
+step("deposits", `${10n * UNIT} + ${5n * UNIT} wei ETH and 1000 USD Test into the pools as Poseidon commitments, local state trees match on-chain roots, ASP root over the three labels set`);
 
 // 3. Alice's wallet: withdraw to the receiver's public 0x address with "one-time address" on
 const ethCall = async (t: { to: string; data: string }) => (await pub.call({ to: t.to as Hex, data: t.data as Hex })).data ?? "0x";
@@ -171,11 +232,17 @@ async function realProof(commitment: ReturnType<typeof getCommitment>, pool: Hex
   };
 }
 
+type Target = { stealthAddress: string; schemeId: bigint; ephemeralPubKey: Hex; metadata: Hex };
 async function buildWithdrawal(commitment: ReturnType<typeof getCommitment>, asset: Hex, pool: Hex, scope: bigint, withdrawn: bigint, tag: string) {
   const t = prepareStealthTarget({ metaAddress: meta!, amount: amountAfterFee(withdrawn, FEE_BPS), token: asset === NATIVE_ASSET ? "ETH" : asset });
+  const target = { stealthAddress: t.stealthAddress, schemeId: 1n, ephemeralPubKey: t.ephemeralPublicKey as Hex, metadata: t.metadata as Hex };
+  return { t, ...(await proveTarget(target, commitment, asset, pool, scope, withdrawn, tag)) };
+}
+
+async function proveTarget(target: Target, commitment: ReturnType<typeof getCommitment>, asset: Hex, pool: Hex, scope: bigint, withdrawn: bigint, tag: string) {
   const data = encodeStealthWithdrawalData({
-    recipient: getAddress(t.stealthAddress), feeRecipient: RELAYER.address, relayFeeBPS: FEE_BPS,
-    announcement: { schemeId: 1n, ephemeralPubKey: t.ephemeralPublicKey as Hex, metadata: t.metadata as Hex },
+    recipient: getAddress(target.stealthAddress), feeRecipient: RELAYER.address, relayFeeBPS: FEE_BPS,
+    announcement: { schemeId: target.schemeId, ephemeralPubKey: target.ephemeralPubKey, metadata: target.metadata },
   });
   const { proof, ms } = await realProof(commitment, pool, data, scope, withdrawn, tag);
   const stateRoot = await pub.readContract({ address: pool, abi: poolAbi, functionName: "currentRoot" });
@@ -185,11 +252,11 @@ async function buildWithdrawal(commitment: ReturnType<typeof getCommitment>, ass
   // relayer-side check from src/stealth.ts (what validateWithdrawal runs)
   const problem = stealthDataProblem(decodeStealthWithdrawalData(data)!, { asset: getAddress(asset), withdrawnValue: withdrawn });
   if (problem) throw new Error("relayer would reject: " + problem);
-  return { t, withdrawal: { processooor: ENTRYPOINT, data }, proof, commitment, tag };
+  return { withdrawal: { processooor: ENTRYPOINT, data }, proof, commitment, tag, ms };
 }
 
 // 4A. ETH, one tx: relayer calls StealthRelayer.relayAndAnnounce
-const wEth = 2n * 10n ** 18n;
+const wEth = 2n * UNIT;
 const A = await buildWithdrawal(cEth, NATIVE_ASSET, getAddress(D.ethPool), BigInt(D.ethScope), wEth, "eth");
 step("wallet (ETH)", `one-time address ${A.t.stealthAddress}, announcement bound into the proof context`);
 const tampered = { ...A.withdrawal, data: A.withdrawal.data.replace(A.t.ephemeralPublicKey.slice(4), "11".repeat(32)) as Hex };
@@ -209,7 +276,9 @@ const rejected2 = await sendExpectRevert(RELAYER, STEALTH_RELAYER, encodeFunctio
 step("relayer swaps the recipient and forges the context signal", rejected2 ? "reverted by the Groth16 verifier (forge test pins it to InvalidProof)" : "NOT REVERTED");
 if (!rejected2) throw new Error("forged context accepted");
 const rA = await send(RELAYER, STEALTH_RELAYER, encodeFunctionData({ abi: StealthRelayerAbi, functionName: "relayAndAnnounce", args: [A.withdrawal, A.proof, BigInt(D.ethScope)] }));
-const annA = parseEventLogs({ abi: parseAbi(["event Announcement(uint256 indexed schemeId, address indexed stealthAddress, address indexed caller, bytes ephemeralPubKey, bytes metadata)"]), logs: rA.logs });
+stateLeaves[getAddress(D.ethPool)].push(A.proof.pubSignals[0]); // the change commitment joins the state tree
+const AnnouncementEvent = parseAbi(["event Announcement(uint256 indexed schemeId, address indexed stealthAddress, address indexed caller, bytes ephemeralPubKey, bytes metadata)"]);
+const annA = parseEventLogs({ abi: AnnouncementEvent, logs: rA.logs });
 step("relayed + announced in 1 tx", `gas ${rA.gasUsed} (incl. on-chain Groth16 verify), ${annA.length} announcement, stealth ETH ${await pub.getBalance({ address: A.t.stealthAddress as Hex })}, nullifier spent ${await pub.readContract({ address: getAddress(D.ethPool), abi: poolAbi, functionName: "nullifierHashes", args: [A.proof.pubSignals[1]] })}`);
 
 // 4B. ERC-20, two txs (relayer fallback without the periphery): Entrypoint.relay, then Announcer.announce
@@ -217,15 +286,61 @@ const wTok = 250n * 10n ** 18n;
 const B = await buildWithdrawal(cTok, TOKEN, getAddress(D.tokenPool), BigInt(D.tokenScope), wTok, "tok");
 step("wallet (ERC-20)", `one-time address ${B.t.stealthAddress}`);
 const rB1 = await send(RELAYER, ENTRYPOINT, encodeFunctionData({ abi: ep, functionName: "relay", args: [B.withdrawal, B.proof, BigInt(D.tokenScope)] }));
+stateLeaves[getAddress(D.tokenPool)].push(B.proof.pubSignals[0]);
 const sB = decodeStealthWithdrawalData(B.withdrawal.data)!;
 const rB2 = await send(RELAYER, ANNOUNCER as Hex, encodeFunctionData({ abi: Erc5564AnnouncerAbi, functionName: "announce", args: [sB.announcement.schemeId, sB.recipient, sB.announcement.ephemeralPubKey, sB.announcement.metadata] }));
 step("relayed then announced (2 txs)", `gas ${rB1.gasUsed} + ${rB2.gasUsed}, stealth USD ${await pub.readContract({ address: TOKEN, abi: erc20, functionName: "balanceOf", args: [B.t.stealthAddress as Hex] })}, stealth ETH ${await pub.getBalance({ address: B.t.stealthAddress as Hex })}`);
 
-// 5. receiver scans the Announcer with its view key and recovers both one-time keys
-const f = announcementLogFilter({ fromBlock: 0 });
-const logs = await pub.request({ method: "eth_getLogs", params: [f as never] });
+// 4C. ETH to an ERC-8441 scheme 3 receiver (ML-KEM-768 + secp256k1), one tx through relayAndAnnounce.
+// The wallet reads the 1250 byte hybrid meta-address from ERC-6538 (schemeId 3) and derives the one-time address
+// with erc8441-ts; the 1121 byte epk || ct goes into the announcement that the proof binds.
+const metaRaw = await ethCall({ to: REGISTRY, data: encodeStealthMetaAddressOf(RECEIVER_PQ.address, 3) });
+if (!decodeStealthMetaAddressResult(metaRaw)) throw new Error("scheme 3 meta-address not registered");
+const [pqMetaHex] = decodeAbiParameters([{ type: "bytes" }], metaRaw as Hex);
+if (pqMetaHex !== toHex(pqKeys.metaAddress)) throw new Error("scheme 3 registry lookup");
+const wPq = 2n * UNIT;
+const g3 = generateStealthAddress(hexToBytes(pqMetaHex));
+const pqTarget: Target = {
+  stealthAddress: g3.stealthAddress, schemeId: 3n, ephemeralPubKey: toHex(g3.ephemeralPubKey),
+  metadata: buildStealthMetadata(toHex(g3.viewTag, { size: 1 }), NATIVE_ASSET, amountAfterFee(wPq, FEE_BPS)),
+};
+const C = await proveTarget(pqTarget, cPq, NATIVE_ASSET, getAddress(D.ethPool), BigInt(D.ethScope), wPq, "pq");
+step("wallet (ETH, scheme 3)", `one-time address ${g3.stealthAddress}, ephemeral key ${g3.ephemeralPubKey.length} bytes, withdrawal data ${size(C.withdrawal.data)} bytes, all bound into the proof context`);
+// flip one byte of the ML-KEM ciphertext: the receiver would decapsulate garbage, so the proof must not accept it
+const ctAt = C.withdrawal.data.indexOf(pqTarget.ephemeralPubKey.slice(2));
+if (ctAt < 0) throw new Error("ephemeral key not found in withdrawal data");
+const ctByte = ctAt + 2 * 600; // byte 600 of epk || ct is inside the ML-KEM ciphertext
+const flipped = (parseInt(C.withdrawal.data.slice(ctByte, ctByte + 2), 16) ^ 0xff).toString(16).padStart(2, "0");
+const tamperedC = { ...C.withdrawal, data: (C.withdrawal.data.slice(0, ctByte) + flipped + C.withdrawal.data.slice(ctByte + 2)) as Hex };
+const rejected3 = await sendExpectRevert(RELAYER, STEALTH_RELAYER, encodeFunctionData({ abi: StealthRelayerAbi, functionName: "relayAndAnnounce", args: [tamperedC, C.proof, BigInt(D.ethScope)] }));
+step("relayer flips one ML-KEM ciphertext byte", rejected3 ? "reverted (context mismatch)" : "NOT REVERTED");
+if (!rejected3) throw new Error("ciphertext tamper accepted");
+const rC = await send(RELAYER, STEALTH_RELAYER, encodeFunctionData({ abi: StealthRelayerAbi, functionName: "relayAndAnnounce", args: [C.withdrawal, C.proof, BigInt(D.ethScope)] }));
+stateLeaves[getAddress(D.ethPool)].push(C.proof.pubSignals[0]);
+const annC = parseEventLogs({ abi: AnnouncementEvent, logs: rC.logs });
+if (annC.length !== 1 || annC[0].args.schemeId !== 3n || getAddress(annC[0].args.stealthAddress) !== getAddress(g3.stealthAddress)) throw new Error("scheme 3 announcement");
+step("relayed + announced in 1 tx (scheme 3)", `gas ${rC.gasUsed} (incl. on-chain Groth16 verify and the 1121 byte announcement), stealth ETH ${await pub.getBalance({ address: g3.stealthAddress })}`);
+
+// 5. receivers scan the Announcer with their view keys and recover the one-time keys
+const f = announcementLogFilter({ fromBlock: Number(fromBlock) });
+const logs = (await pub.request({ method: "eth_getLogs", params: [f as never] })) as unknown as { topics: string[]; data: string }[];
 const hits = scanAnnouncements(logs as never, keys);
-step("receiver scan", `${logs.length} announcements, ${hits.length} are mine: ${hits.map((x) => `${x.token} ${x.amount}`).join(", ")}`);
+step("receiver scan (scheme 1)", `${logs.length} announcements, ${hits.length} are mine: ${hits.map((x) => `${x.token} ${x.amount}`).join(", ")}`);
+// scheme 3 receiver: erc8441-ts scanner from the 96 byte tracking key, one ECDH + one ML-KEM decapsulation per scheme 3 log
+const scanner3 = bindScanner(pqKeys.trackingKey, decodeStealthMetaAddressResult(metaRaw)!);
+const anns3 = logs.map((l) => decodeAnnouncementLog(l)).filter((a) => a !== null);
+const t3 = Date.now();
+const hits3 = scanAnnouncements3(scanner3, anns3);
+const scanMs = Date.now() - t3;
+if (hits3.length !== 1 || getAddress(hits3[0].stealthAddress) !== getAddress(g3.stealthAddress)) throw new Error("scheme 3 scan");
+const ann3 = anns3.find((a) => getAddress(a.stealthAddress) === getAddress(hits3[0].stealthAddress))!;
+const amount3 = BigInt(toHex(ann3.metadata.slice(25, 57)));
+if (amount3 !== amountAfterFee(wPq, FEE_BPS)) throw new Error("scheme 3 metadata amount");
+const sk3 = privateKeyToAccount(toHex(spendKey(pqKeys.masterKey, hits3[0])));
+if (sk3.address !== getAddress(g3.stealthAddress)) throw new Error("scheme 3 key mismatch");
+// a scheme 1 receiver never matches the scheme 3 announcement and vice versa
+if (hits.some((x) => getAddress(x.stealthAddress) === getAddress(g3.stealthAddress))) throw new Error("cross-scheme match");
+step("receiver scan (scheme 3, ERC-8441)", `${anns3.filter((a) => a.schemeId === 3n).length} scheme 3 announcements, 1 is mine (ETH ${amount3}), found in ${scanMs} ms, one-time key recovered and checked against the address`);
 if (hits.length !== 2) throw new Error("scan");
 const hEth = hits.find((x) => x.token === "ETH")!, hTok = hits.find((x) => x.token !== "ETH")!;
 for (const x of hits) if (privateKeyToAccount(x.stealthPrivateKey as Hex).address !== getAddress(x.stealthAddress)) throw new Error("key mismatch");
@@ -236,6 +351,10 @@ const balEth = await pub.getBalance({ address: sk.address });
 const gasPrice = await pub.getGasPrice();
 await send(sk, INBOX, "0x", balEth - 21_000n * gasPrice, 21_000n, gasPrice);
 step("ETH moved out by the one-time key", `inbox ETH ${await pub.getBalance({ address: INBOX })}`);
+const bal3 = await pub.getBalance({ address: sk3.address });
+const gasPrice3 = await pub.getGasPrice();
+const rOut3 = await send(sk3, INBOX, "0x", bal3 - 21_000n * gasPrice3, 21_000n, gasPrice3);
+step("ETH moved out by the scheme 3 one-time key", `tx ${rOut3.transactionHash}, left at stealth ${await pub.getBalance({ address: sk3.address })}`);
 
 // 6B. ERC-20: 0 ETH at the one-time address; ERC-2612 permit sweep, relayer submits and takes a fee in the token
 const nonce = await pub.readContract({ address: TOKEN, abi: erc20, functionName: "nonces", args: [hTok.stealthAddress as Hex] });
@@ -247,5 +366,7 @@ const sw = buildPermitSweep({
 const rS = await send(RELAYER, sw.tx.to as Hex, sw.tx.data as Hex);
 step("permit sweep (0 ETH at stealth)", `gas ${rS.gasUsed} paid by relayer, inbox USD ${await pub.readContract({ address: TOKEN, abi: erc20, functionName: "balanceOf", args: [INBOX] })}, left at stealth ${await pub.readContract({ address: TOKEN, abi: erc20, functionName: "balanceOf", args: [hTok.stealthAddress as Hex] })}`);
 
+if (SEPOLIA) step("demo key spent", `${demoStart - (await pub.getBalance({ address: OWNER.address }))} wei (incl. ${15n * UNIT} wei deposited, of which the change stays in the pool)`);
+if (txLinks.length) { console.log("* Sepolia transactions:"); for (const l of txLinks) console.log(`  ${l}`); }
 console.log("E2E OK");
 process.exit(0); // snarkjs keeps its bn128 worker threads alive

@@ -2,7 +2,13 @@
   "name": "privacy-pools-stealth-e2e",
   "private": true,
   "type": "module",
-  "description": "Local anvil e2e for stealth withdrawals. Not a workspace package.",
-  "scripts": { "e2e": "tsx run.ts" },
-  "dependencies": { "@ephmoney/stealth-receive": "file:../../../tacit_stealth_spec/sdk" }
+  "description": "End-to-end for stealth withdrawals (scheme 1 and ERC-8441 scheme 3): local anvil, a Sepolia fork, or a fresh Sepolia test instance. Not a workspace package.",
+  "scripts": {
+    "e2e": "tsx run.ts",
+    "e2e:sepolia": "SEPOLIA=1 tsx run.ts"
+  },
+  "dependencies": {
+    "@ephmoney/stealth-receive": "file:../../../tacit_stealth_spec/sdk",
+    "erc8441-ts": "file:../../../t876/erc8441-ts"
+  }
 }

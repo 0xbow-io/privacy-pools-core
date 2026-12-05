@@ -37,7 +37,7 @@ Because `context = keccak256(abi.encode(withdrawal, SCOPE)) % p` covers the whol
 
 - `src/stealth.ts`: encode/decode of the layout, ERC-5564 metadata builder (view tag, `0xeeeeeeee` or `0xa9059cbb`, token, amount), and `stealthDataProblem` for off-chain checks.
 - `POST /relayer/quote` accepts an optional `stealth: { ephemeralPubKey, viewTag, schemeId? }` together with `recipient` (the one-time address). The relayer builds the metadata with the amount after its fee and signs the stealth `withdrawalData` in the fee commitment as usual.
-- `validateWithdrawal` rejects stealth data that does not decode, a bad scheme 1 key, or metadata whose selector, token or amount does not match the pool asset and `withdrawnValue` after fees.
+- `validateWithdrawal` rejects stealth data that does not decode, a bad scheme 1 key (33 byte compressed point), a bad ERC-8441 scheme 3 key (1121 bytes, `epk || ML-KEM-768 ciphertext`, compressed `epk`), or metadata whose selector, token or amount does not match the pool asset and `withdrawnValue` after fees. `/quote` already takes `stealth.schemeId: 3` with the 1121 byte key.
 - Broadcast: if `stealth_relayer_address` is set for the chain, one tx through `relayAndAnnounce`. Otherwise `Entrypoint.relay`, then `announce` from the relayer signer after the receipt (response gets `txAnnounce`).
 - New optional chain config: `stealth_relayer_address`, `erc5564_announcer_address` (defaults to the canonical `0x55649E01B5Df198D18D95b5cc5051630cfD45564`).
 
@@ -54,9 +54,20 @@ const t = prepareStealthTarget({ metaAddress: meta, amount, token });       // o
 
 For self-relay without a relayer, the same encoding is in `packages/relayer/src/stealth.ts`; it could move into the SDK in a follow-up.
 
+Post-quantum announcements (ERC-8441 scheme 3, ML-KEM-768 + secp256k1) need no contract change either. The wallet reads the receiver's 1250 byte meta-address from ERC-6538 under `schemeId` 3 and derives the one-time address with any ERC-8441 library. The e2e uses `erc8441-ts` (MIT):
+
+```ts
+const meta = decodeStealthMetaAddressResult(await ethCall(REGISTRY, encodeStealthMetaAddressOf(receiver0x, 3)));
+const g = generateStealthAddress(metaBytes);                                // one-time address, epk || ct (1121 B), view tag
+// quote with { recipient: g.stealthAddress, stealth: { schemeId: 3, ephemeralPubKey: toHex(g.ephemeralPubKey), viewTag } }
+// receiver: bindScanner(trackingKey, meta) + scanAnnouncements(...) over the same Announcer logs, then spendKey(masterKey, match)
+```
+
+The proof binds all 1121 bytes, so a relayer cannot swap the ML-KEM ciphertext (which would make the receiver's decapsulation miss the payment). Spending from the one-time address is still secp256k1: scheme 3 protects the announcement layer against harvest-now-decrypt-later, not the funds against a quantum attacker.
+
 ## Tests
 
-- **Real ZK proofs, forge** `test/integration/StealthRealProof.t.sol` (`IntegrationStealthRealProof`, no fork, `--ffi`), 8/8 pass. No stubs: the production `WithdrawalVerifier` and `CommitmentVerifier` (all 32 vkey constants of `WithdrawalVerifier.sol` match `packages/circuits/trusted-setup/final-keys/withdraw.vkey`), the real `Entrypoint` behind an ERC1967 proxy, `PrivacyPoolSimple` and `PrivacyPoolComplex`. Deposits are real Poseidon commitments mirrored into LeanIMT state and ASP trees (local roots asserted equal to the on-chain roots); proofs come from snarkjs through `@0xbow/privacy-pools-core-sdk` (`withdraw.wasm` + `withdraw.zkey`, byte-identical to `final-keys/withdraw.zkey`) using the existing `test/helper/WithdrawalProofGenerator.mjs` and `MerkleProofGenerator.mjs`. The public `context` signal out of the circuit equals `keccak256(abi.encode(withdrawal, SCOPE)) % p` over the stealth layout.
+- **Real ZK proofs, forge** `test/integration/StealthRealProof.t.sol` (`IntegrationStealthRealProof`, no fork, `--ffi`), 10/10 pass. No stubs: the production `WithdrawalVerifier` and `CommitmentVerifier` (all 32 vkey constants of `WithdrawalVerifier.sol` match `packages/circuits/trusted-setup/final-keys/withdraw.vkey`), the real `Entrypoint` behind an ERC1967 proxy, `PrivacyPoolSimple` and `PrivacyPoolComplex`. Deposits are real Poseidon commitments mirrored into LeanIMT state and ASP trees (local roots asserted equal to the on-chain roots); proofs come from snarkjs through `@0xbow/privacy-pools-core-sdk` (`withdraw.wasm` + `withdraw.zkey`, byte-identical to `final-keys/withdraw.zkey`) using the existing `test/helper/WithdrawalProofGenerator.mjs` and `MerkleProofGenerator.mjs`. The public `context` signal out of the circuit equals `keccak256(abi.encode(withdrawal, SCOPE)) % p` over the stealth layout.
   1. ETH stealth withdrawal through `StealthRelayer.relayAndAnnounce`: one-time address and fee recipient paid, announcement emitted, nullifier spent, replay of the same proof reverts `NullifierAlreadySpent`. 573,825 gas for the call including the on-chain Groth16 verification.
   2. ERC-20 stealth withdrawal through `relayAndAnnounce`.
   3. Unchanged `Entrypoint.relay` accepts a real proof over the stealth layout.
@@ -65,29 +76,35 @@ For self-relay without a relayer, the same encoding is in `packages/relayer/src/
   6. Swapping the one-time recipient **and** rewriting the public context signal to match reverts `InvalidProof`. This is the case the accept-all stub could not cover: the binding of recipient, ephemeral key and metadata is enforced by the SNARK, not only by the context equality check.
   7. A corrupted proof point (valid curve point, wrong C) reverts `InvalidProof`.
   8. Inflating the `withdrawnValue` signal reverts `InvalidProof`.
+  9. ERC-8441 scheme 3 ETH stealth withdrawal through `relayAndAnnounce` with a 1121 byte `epk || ct` (fixed vector from `erc8441-ts`; its scanner finds the address and the recovered key controls it): announcement emitted with the full hybrid key, one-time address and fee recipient paid. about 602,000 gas including the Groth16 verify, moving by a few dozen gas between runs with the zero bytes in the proof (573,825 for scheme 1 in the same test setup).
+  10. One flipped byte inside the ML-KEM ciphertext reverts `ContextMismatch`.
 - Forge, `test/unit/periphery/StealthRelayer.t.sol`, 9/9 pass (fast unit tests that keep the accept-all verifier for layout and decoding cases), against the real `Entrypoint` (ERC1967 proxy), `PrivacyPoolSimple` and `PrivacyPoolComplex`: ETH and ERC-20 stealth withdrawals relayed and announced, `Entrypoint.relay` accepting the layout directly, announcement tampering reverts with `ContextMismatch`, plain `RelayData` rejected by the periphery, key length and metadata checks, longer keys for other schemes, fuzzed prefix equality with `abi.encode(RelayData)`.
-- Full non-fork forge suite: 122 pass (114 before plus the 8 real proof tests), 5 fail. The same 5 fail on clean `main` with forge 1.9.0 (fuzz counterexamples at precompile `0x0E` and an OutOfGas case in `test_nativeAssetTransferToEntrypointFails`), unrelated to this change. Integration tests that fork mainnet were not run.
-- Relayer vitest: 22 pass (9 new in `test/unit/stealth.spec.ts`), 4 skipped as before. `tsc --noEmit` and eslint clean on the touched files.
-- Anvil e2e `e2e-stealth/run.ts` (output in `e2e-stealth/e2e_output.txt`), `E2E OK`, now with real proofs end to end: `test/e2e/StealthLocal.s.sol` deploys the production verifiers, the wallet side builds Poseidon commitments, LeanIMT state and ASP trees and a real withdraw proof with the SDK (about 1.5 to 4 s per proof on one machine), verifies it off-chain with `verifyWithdrawal`, and checks that the SDK's own `calculateContext` gives the same context for the stealth layout.
-  1. receiver registers a scheme 1 meta-address on ERC-6538
-  2. deposits of ETH and an ERC-2612 token as real commitments, ASP root over both labels posted
-  3. wallet resolves the meta-address from the receiver's 0x address and derives one-time addresses
-  4. ETH: relayer calls `relayAndAnnounce` (1 tx, 534,665 gas including the Groth16 verify); a swapped ephemeral key reverts; a swapped recipient with a forged context signal is rejected by the verifier
-  5. ERC-20: `Entrypoint.relay` then `announce` (528,935 + 30,163 gas), the relayer fallback path
-  6. receiver scans the Announcer with its view key, finds both, recovers both one-time keys
-  7. ETH moved out by the one-time key; the ERC-20 one-time address has 0 ETH and is swept by ERC-2612 permit, with the relayer paying gas for a token fee
+- Full non-fork forge suite: 124 pass (114 before plus the 10 real proof tests), 5 fail. The same 5 fail on clean `main` with forge 1.9.0 (fuzz counterexamples at precompile `0x0E` and an OutOfGas case in `test_nativeAssetTransferToEntrypointFails`), unrelated to this change. The 9 integration suites that fork mainnet need `ETHEREUM_MAINNET_RPC` and were not run.
+- Relayer vitest: 23 pass (10 new in `test/unit/stealth.spec.ts`, including the scheme 3 vector and its length and `epk` checks), 4 skipped as before. `tsc --noEmit` and eslint clean on the touched files.
+- Anvil e2e `e2e-stealth/run.ts` (output in `e2e-stealth/e2e_output.txt`), `E2E OK`, with real proofs end to end and both scheme 1 and ERC-8441 scheme 3 receivers. The ERC-5564 Announcer and ERC-6538 Registry get the runtime code of the canonical Sepolia deployments (read over RPC; test stubs only if offline). `test/e2e/StealthLocal.s.sol` deploys the production verifiers, the wallet side builds Poseidon commitments, LeanIMT state and ASP trees and a real withdraw proof with the SDK (about 1.5 to 4 s per proof on one machine), verifies it off-chain with `verifyWithdrawal`, and checks that the SDK's own `calculateContext` gives the same context for the stealth layout.
+  1. one receiver registers a scheme 1 meta-address, a second one a 1250 byte scheme 3 meta-address (964,737 gas) on ERC-6538
+  2. deposits of ETH (two commitments) and an ERC-2612 token as real commitments, ASP root over the three labels posted
+  3. wallet resolves the meta-addresses from the receivers' 0x addresses and derives one-time addresses
+  4. ETH, scheme 1: relayer calls `relayAndAnnounce` (1 tx, 521,857 gas including the Groth16 verify); a swapped ephemeral key reverts; a swapped recipient with a forged context signal is rejected by the verifier
+  5. ERC-20, scheme 1: `Entrypoint.relay` then `announce` (528,923 + 29,157 gas), the relayer fallback path
+  6. ETH, scheme 3: `relayAndAnnounce` with a 1504 byte withdrawal data (548,525 gas); one flipped ciphertext byte reverts
+  7. the scheme 1 receiver scans the Announcer and finds its 2 payments; the scheme 3 receiver's `erc8441-ts` scanner skips them and finds its 1 payment (about 7 ms for the scan); neither matches the other's; all one-time keys are recovered and checked against their addresses
+  8. ETH moved out by both one-time keys; the ERC-20 one-time address has 0 ETH and is swept by ERC-2612 permit, with the relayer paying gas for a token fee
+- **Sepolia rules, fork** (`e2e-stealth/e2e_output_sepolia_fork.txt`): the same script with `SEPOLIA=1` against an anvil fork of Sepolia (chain id 11155111, canonical Announcer and Registry, Sepolia's current gas schedule with EIP-8037 state gas). `E2E OK`. Fresh test instance deployed by the script, then: scheme 3 `registerKeys` 4,563,557 gas; `relayAndAnnounce` 1,065,013 gas (scheme 1) and 996,573 (scheme 3, second withdrawal from the pool); `relay` + `announce` 1,064,643 + 35,736; permit sweep 286,450. Most of the jump from anvil is EIP-8037 state gas for new accounts and storage (fresh one-time address, nullifier slot, new leaf), not the proof.
+- **Live Sepolia**: `SEPOLIA=1 RPC=<sepolia rpc> npx tsx e2e-stealth/run.ts` deploys a fresh test instance (we are owner and ASP postman of our own Entrypoint, so the label approval is ours) and runs the whole flow, printing an Etherscan link for every tx. It reads a gitignored demo key from `e2e-stealth/.sepolia-demo.key`, passes it to forge through the environment, never prints it, refuses any chain id other than 31337 and 11155111, and uses random secrets on a public chain. Not run yet: the demo address has no Sepolia ETH.
 
 ## Honest limits
 
-- **Real proofs, local chains only.** The real proof tests run in forge and on anvil with the production verifiers and the ceremony keys. They were not run on a public testnet: the 0xbow Sepolia deployment is Privacy Pools v2 (PoolVault, Keystore, different circuits), not the v1 core contracts in this repo, and a v1 withdrawal there would also need the 0xbow ASP to approve the deposit label. The 9 fast unit tests in `test/unit/periphery` still use the test-only `AcceptAllVerifier` for layout and decoding cases.
+- **Real proofs on anvil and a Sepolia fork, not yet on live Sepolia.** The real proof tests run in forge, on anvil and on an anvil fork of Sepolia with the production verifiers and the ceremony keys. The 0xbow Sepolia deployment is Privacy Pools v2 (PoolVault, Keystore, different circuits), not the v1 core contracts in this repo, and a v1 withdrawal there would also need the 0xbow ASP to approve the deposit label, so the e2e deploys its own v1 test instance instead. The live Sepolia run is ready and waits for testnet ETH on the demo address. The 9 fast unit tests in `test/unit/periphery` still use the test-only `AcceptAllVerifier` for layout and decoding cases.
 - **Relation to Privacy Pools v2.** v2's `PrivacyPoolRelay.relayAndAnnounce` already does stealth withdrawals there and enforces only `announcement.stealthAddress == recipient`. This PR is for v1 core and binds the whole announcement (recipient, scheme, ephemeral key, metadata) into the proof context, so a relayer cannot announce a wrong ephemeral key either.
 - **The relayer cannot verify the stealth address.** Checking that `recipient` really derives from the receiver's meta-address needs the receiver's view key. The relayer only checks that the announcement is well formed and matches the asset and amount. A wrong derivation is the wallet's bug and loses funds, same as typing a wrong address today.
 - **Atomicity.** With the periphery, relay and announce are one tx. Without it (or if someone front-runs the proof straight into `Entrypoint.relay`), funds land first and the announcement is a second tx. The announcement fields are public in the calldata, so anyone (relayer, wallet, receiver) can re-announce later.
 - **What stealth hides and what it does not.** It hides the link from the withdrawal to the receiver's known address. The amount, time, pool and the one-time address stay public. Withdrawing exact deposit amounts or moving the funds straight to a known wallet still links them.
 - **Getting funds out of the one-time address.** ETH withdrawals pay their own gas. ERC-20 withdrawals land at an address with 0 ETH: the existing `extraGas` option funds it, or the receiver uses an ERC-2612 permit sweep (shown) or EIP-7702. Tokens without permit need `extraGas` or 7702.
 - **Exact amount.** The quote metadata uses the quoted `amount`. If the proof withdraws a different value, the relayer rejects it and the wallet must quote again.
-- **Front end and ASP UX** not touched. Scheme 1 only in the e2e; the periphery already accepts other scheme ids (for example the ERC-8441 ML-KEM-768 + secp256k1 hybrid) but none is tested here.
-- **Running the real proof tests.** `cd packages/contracts && forge test --ffi --match-contract IntegrationStealthRealProof` (needs `node` and the workspace `node_modules`). Anvil: `anvil --port 8571 &` then `npx tsx e2e-stealth/run.ts`.
+- **Front end and ASP UX** not touched. Scheme 1 and ERC-8441 scheme 3 are tested end to end. The periphery stays scheme agnostic on chain (it only pins the 33 byte key for scheme 1); the 1121 byte scheme 3 length is checked by the relayer off chain.
+- **Scheme 3 costs.** The 1121 byte announcement makes calldata about 1.1 KB larger than scheme 1, and scanning costs one ECDH plus one ML-KEM-768 decapsulation per scheme 3 log (no cheap view tag prefilter). Spending keys stay secp256k1.
+- **Running the real proof tests.** `cd packages/contracts && forge test --ffi --match-contract IntegrationStealthRealProof` (needs `node` and the workspace `node_modules`). Anvil: `anvil --port 8571 &` then `npx tsx e2e-stealth/run.ts`. Sepolia fork: `anvil --port 8572 --fork-url <sepolia rpc> --chain-id 11155111 &`, fund the demo address with `anvil_setBalance`, then `SEPOLIA=1 RPC=http://127.0.0.1:8572 npx tsx e2e-stealth/run.ts`.
 - **Local tooling note.** Forge 1.9 resolves `lean-imt/=../../node_modules/@zk-kit/lean-imt.sol` without the trailing slash, so local builds used a `FOUNDRY_REMAPPINGS` override and a symlink. `remappings.txt` is unchanged in this branch.
 - Not audited.
 
@@ -104,12 +121,13 @@ packages/contracts/src/contracts/StealthRelayer.sol
 packages/contracts/src/interfaces/IStealthRelayer.sol
 packages/contracts/src/interfaces/external/IERC5564Announcer.sol
 packages/contracts/test/unit/periphery/StealthRelayer.t.sol
+packages/contracts/test/integration/StealthRealProof.t.sol
 packages/contracts/test/helper/{AcceptAllVerifier,ERC5564Announcer,E2EPermitToken}.sol   (test only)
-packages/contracts/test/e2e/StealthLocal.s.sol                                           (anvil only)
+packages/contracts/test/e2e/StealthLocal.s.sol                                           (anvil and Sepolia test instances only)
 packages/relayer/src/stealth.ts
 packages/relayer/src/{config,handlers/relayer/quote,interfaces,providers/web3.provider,schemes,services/privacyPoolRelayer.service}.ts
 packages/relayer/test/unit/stealth.spec.ts
-e2e-stealth/{run.ts,package.json,e2e_output.txt}
+e2e-stealth/{run.ts,package.json,e2e_output.txt,e2e_output_sepolia_fork.txt}
 ```
 
 Sirius

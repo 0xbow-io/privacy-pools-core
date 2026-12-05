@@ -19,15 +19,18 @@ import {IERC5564Announcer} from 'interfaces/external/IERC5564Announcer.sol';
 import {E2EPermitToken} from 'test/helper/E2EPermitToken.sol';
 
 /**
- * @notice LOCAL ANVIL ONLY. Deploys the real Entrypoint and pools with the production Groth16 verifiers
+ * @notice TEST INSTANCES ONLY (anvil 31337 or Sepolia 11155111). Deploys the real Entrypoint and pools with the production Groth16 verifiers
  *         (`WithdrawalVerifier`, `CommitmentVerifier`, from the withdraw circuit's final trusted setup keys),
  *         plus the StealthRelayer periphery pointing at the ERC-5564 Announcer address.
- * @dev Run by ../../e2e-stealth/run.ts. Env: ANNOUNCER.
+ * @dev Run by ../../e2e-stealth/run.ts. Env: ANNOUNCER, DEPLOYER_KEY (passed through the environment, never
+ *      on the command line), DEPLOY_OUT (file name under ./deployments). Refuses any other chain id.
  */
 contract StealthLocal is Script {
   function run() external {
+    require(block.chainid == 31_337 || block.chainid == 11_155_111, 'test chains only');
     address _announcer = vm.envAddress('ANNOUNCER');
-    vm.startBroadcast();
+    require(_announcer.code.length > 0, 'no announcer code');
+    vm.startBroadcast(vm.envUint('DEPLOYER_KEY'));
     (, address _owner,) = vm.readCallers();
     address _token = address(new E2EPermitToken());
     address _withdrawalVerifier = address(new WithdrawalVerifier());
@@ -45,6 +48,7 @@ contract StealthLocal is Script {
     vm.stopBroadcast();
 
     string memory _o = 'e2e';
+    vm.serializeUint(_o, 'chainId', block.chainid);
     vm.serializeAddress(_o, 'entrypoint', address(_entrypoint));
     vm.serializeAddress(_o, 'token', _token);
     vm.serializeAddress(_o, 'ethPool', address(_ethPool));
@@ -53,6 +57,6 @@ contract StealthLocal is Script {
     vm.serializeUint(_o, 'ethScope', _ethPool.SCOPE());
     vm.serializeUint(_o, 'tokenScope', _tokenPool.SCOPE());
     string memory _json = vm.serializeAddress(_o, 'stealthRelayer', address(_stealthRelayer));
-    vm.writeJson(_json, './deployments/stealth-e2e.json');
+    vm.writeJson(_json, string.concat('./deployments/', vm.envOr('DEPLOY_OUT', string('stealth-e2e.json'))));
   }
 }
