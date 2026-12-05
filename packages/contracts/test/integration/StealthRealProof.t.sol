@@ -52,7 +52,7 @@ contract IntegrationStealthRealProof is IntegrationUtils {
     bytes metadata
   );
 
-  // ERC-5564 worked example from @ephmoney/stealth-receive (demo keys, never funded on a real network)
+  // ERC-5564 worked example (demo keys, never funded on a real network)
   address internal constant _STEALTH = 0xF236126F35184De906A7Cdeb00432a682F8352F4;
   bytes internal constant _EPH_PUB = hex'0379cc9a6af9d816bc02cdad69aea1eb9f55b43e5fa0331e86f99c3698442d555d';
   bytes1 internal constant _VIEW_TAG = 0xc1;

@@ -17,7 +17,7 @@ import {
 import { decodeWithdrawalData, encodeWithdrawalData } from "../../src/utils.js";
 import { FeeDataAbi } from "../../src/types/abi.types.js";
 
-// ERC-5564 worked example from @ephmoney/stealth-receive (demo keys, never funded)
+// ERC-5564 worked example (demo keys, never funded)
 const STEALTH = getAddress("0xF236126F35184De906A7Cdeb00432a682F8352F4");
 const EPH_PUB = "0x0379cc9a6af9d816bc02cdad69aea1eb9f55b43e5fa0331e86f99c3698442d555d" as const;
 const FEE = getAddress("0x1212121212121212121212121212121212121212");

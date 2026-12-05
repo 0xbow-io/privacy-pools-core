@@ -3,7 +3,7 @@
 // instance on Sepolia with a gitignored demo key (e2e-stealth/.sepolia-demo.key). Any other chain id is refused.
 //
 // Real code: Entrypoint, PrivacyPoolSimple/Complex, StealthRelayer (this PR), relayer src/stealth.ts (this PR),
-// @ephmoney/stealth-receive 0.3.0 (meta-address, derivation, scan, permit sweep).
+// a small MIT ERC-5564 helper library, imported by local path (meta-address, derivation, scan, permit sweep).
 // Real ZK: the production Groth16 WithdrawalVerifier (final trusted setup keys), real Poseidon commitments, real
 // LeanIMT state and ASP trees, and real withdraw proofs made with snarkjs through @0xbow/privacy-pools-core-sdk
 // (withdraw.wasm + withdraw.zkey). Each proof is also verified off-chain with the SDK before it is relayed.
