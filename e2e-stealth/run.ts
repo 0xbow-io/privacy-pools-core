@@ -67,7 +67,7 @@ const UNIT = SEPOLIA ? 10n ** 15n : 10n ** 18n; // 0.001 ETH on Sepolia, 1 ETH o
 const pub = createPublicClient({ chain: CHAIN, transport: http(RPC) });
 const wallet = (acct: ReturnType<typeof privateKeyToAccount>) => createWalletClient({ account: acct, chain: CHAIN, transport: http(RPC) });
 const txLinks: string[] = [];
-const link = (label: string, hash: Hex) => { if (EXPLORER) txLinks.push(`${label}: ${EXPLORER}/tx/${hash}`); };
+const link = (label: string, hash: Hex) => { if (EXPLORER) { txLinks.push(`${label}: ${EXPLORER}/tx/${hash}`); console.log(`  ${txLinks.at(-1)}`); } };
 const step = (s: string, x = "") => console.log(`* ${s}${x ? ": " + x : ""}`);
 const art = (p: string) => JSON.parse(readFileSync(p, "utf8"));
 // gas: estimated with a 25% margin unless given (Sepolia runs EIP-8037 state gas, so fixed limits from anvil are too low)
@@ -348,11 +348,11 @@ for (const x of hits) if (privateKeyToAccount(x.stealthPrivateKey as Hex).addres
 // 6A. ETH: the one-time address holds ETH, so it pays its own gas to move out
 const sk = privateKeyToAccount(hEth.stealthPrivateKey as Hex);
 const balEth = await pub.getBalance({ address: sk.address });
-const gasPrice = await pub.getGasPrice();
+const gasPrice = (await pub.getGasPrice()) * 2n; // 2x margin so a base fee bump cannot strand the sweep
 await send(sk, INBOX, "0x", balEth - 21_000n * gasPrice, 21_000n, gasPrice);
 step("ETH moved out by the one-time key", `inbox ETH ${await pub.getBalance({ address: INBOX })}`);
 const bal3 = await pub.getBalance({ address: sk3.address });
-const gasPrice3 = await pub.getGasPrice();
+const gasPrice3 = (await pub.getGasPrice()) * 2n;
 const rOut3 = await send(sk3, INBOX, "0x", bal3 - 21_000n * gasPrice3, 21_000n, gasPrice3);
 step("ETH moved out by the scheme 3 one-time key", `tx ${rOut3.transactionHash}, left at stealth ${await pub.getBalance({ address: sk3.address })}`);
 
