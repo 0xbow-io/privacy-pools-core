@@ -9,6 +9,15 @@ export interface QuotetBody {
   recipient?: string;
   /** Extra gas flag */
   extraGas: boolean;
+  /**
+   * Optional stealth withdrawal: `recipient` is the one-time ERC-5564 address, and the relayer builds the
+   * announcement metadata (view tag, asset, amount after fees) into the signed withdrawal data.
+   */
+  stealth?: {
+    schemeId?: number;
+    ephemeralPubKey: string;
+    viewTag: string;
+  };
 }
 
 export interface QuoteResponse {

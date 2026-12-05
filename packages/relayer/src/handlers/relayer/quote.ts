@@ -6,6 +6,8 @@ import { web3Provider } from "../../providers/index.js";
 import { quoteService } from "../../services/index.js";
 import { QuoteMarshall } from "../../types.js";
 import { encodeWithdrawalData, isFeeReceiverSameAsSigner, isNative } from "../../utils.js";
+import { amountAfterFee, buildStealthMetadata, encodeStealthWithdrawalData } from "../../stealth.js";
+import { Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { QuoteFee } from "../../services/quote.service.js";
 
@@ -70,11 +72,24 @@ export async function relayQuoteHandler(
     } else {
       feeReceiverAddress = finalFeeReceiverAddress;
     }
-    const withdrawalData = encodeWithdrawalData({
-      feeRecipient: getAddress(feeReceiverAddress),
-      recipient,
-      relayFeeBPS: feeBPS
-    });
+    const stealth = req.body.stealth as { schemeId?: number; ephemeralPubKey: Hex; viewTag: Hex } | undefined;
+    const withdrawalData = stealth
+      ? encodeStealthWithdrawalData({
+        feeRecipient: getAddress(feeReceiverAddress),
+        recipient,
+        relayFeeBPS: feeBPS,
+        announcement: {
+          schemeId: BigInt(stealth.schemeId ?? 1),
+          ephemeralPubKey: stealth.ephemeralPubKey,
+          // The proof must withdraw exactly `amount`, or the relayer rejects the request (metadata amount check)
+          metadata: buildStealthMetadata(stealth.viewTag, asset, amountAfterFee(amountIn, feeBPS)),
+        },
+      })
+      : encodeWithdrawalData({
+        feeRecipient: getAddress(feeReceiverAddress),
+        recipient,
+        relayFeeBPS: feeBPS
+      });
     const expiration = Number(new Date()) + EXPIRATION_TIME;
     const relayerCommitment = { withdrawalData, expiration, asset, amount: amountIn, extraGas };
     const signedRelayerCommitment = await web3Provider.signRelayerCommitment(chainId, relayerCommitment);

@@ -11,7 +11,17 @@ const quoteSchema: JSONSchemaType<QuotetBody> = {
     amount: { type: ["string"] },
     asset: { type: ["string"] },
     recipient: { type: ["string"], nullable: true },
-    extraGas: { type: "boolean" }
+    extraGas: { type: "boolean" },
+    stealth: {
+      type: "object",
+      nullable: true,
+      properties: {
+        schemeId: { type: "number", nullable: true },
+        ephemeralPubKey: { type: "string", pattern: "^0x[0-9a-fA-F]+$" },
+        viewTag: { type: "string", pattern: "^0x[0-9a-fA-F]{2}$" },
+      },
+      required: ["ephemeralPubKey", "viewTag"],
+    },
   },
   required: ["chainId", "amount", "asset"],
 } as const;

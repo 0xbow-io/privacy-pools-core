@@ -133,3 +133,23 @@ export function getAssetConfig(chainId: number, assetAddress: string): AssetConf
 
 // Re-export types
 export * from "./types.js";
+
+/**
+ * Gets the optional StealthRelayer periphery address for a chain.
+ *
+ * @param {number} chainId - The chain ID
+ * @returns {string | undefined} The periphery address, if configured
+ */
+export function getStealthRelayerAddress(chainId: number): string | undefined {
+  return getChainConfig(chainId).stealth_relayer_address;
+}
+
+/**
+ * Gets the ERC-5564 Announcer address for a chain (canonical singleton unless overridden).
+ *
+ * @param {number} chainId - The chain ID
+ * @returns {string} The announcer address
+ */
+export function getAnnouncerAddress(chainId: number): string {
+  return getChainConfig(chainId).erc5564_announcer_address || "0x55649E01B5Df198D18D95b5cc5051630cfD45564";
+}

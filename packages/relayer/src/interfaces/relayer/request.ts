@@ -77,6 +77,8 @@ export interface RelayerResponse {
   txHash?: string;
   /** Optional transaction swap hash */
   txSwap?: string;
+  /** Optional ERC-5564 announcement tx hash (stealth withdrawals relayed without the periphery) */
+  txAnnounce?: string;
   /** Optional error message */
   error?: string;
 }

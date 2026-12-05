@@ -1,0 +1,8 @@
+{
+  "name": "privacy-pools-stealth-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Local anvil e2e for stealth withdrawals. Not a workspace package.",
+  "scripts": { "e2e": "tsx run.ts" },
+  "dependencies": { "@ephmoney/stealth-receive": "file:../../../tacit_stealth_spec/sdk" }
+}

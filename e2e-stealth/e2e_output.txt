@@ -1,0 +1,12 @@
+* contracts: Entrypoint 0x0165878A594ca255338adfa4d48449f69242Eb8F, ETH pool 0xa513E6E4b8f2a923D98304ec87F64353C4D5C853, token pool 0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6, StealthRelayer 0xB7f8BC63BbcaD18155201308C8f3540b07f84F5e, token 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9, PermitSweeper 0x5FbDB2315678afecb367f032d93F642f64180aa3, Announcer 0x55649E01B5Df198D18D95b5cc5051630cfD45564, ERC-6538 0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538
+* receiver registered: 0x90F79bf6EB2c4f870365E785982E1f101E93b906 -> st:eth:0x039e8d20f148d677...
+* deposits: 10 ETH and 1000 USD Test into the pools, ASP root set
+* wallet (ETH): one-time address 0x64aa1979178A64984d14F518976EFd1064e19cfF, announcement bound into the proof context
+* relayer swaps the ephemeral key: reverted (the forge test pins it to ContextMismatch)
+* relayed + announced in 1 tx: gas 296749, 1 announcement, stealth ETH 1980000000000000000
+* wallet (ERC-20): one-time address 0x5e9c5DcF9a759565191D8873EC6E61bF68EB3027
+* relayed then announced (2 txs): gas 290995 + 30163, stealth USD 247500000000000000000, stealth ETH 0
+* receiver scan: 2 announcements, 2 are mine: ETH 1980000000000000000, 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9 247500000000000000000
+* ETH moved out by the one-time key: inbox ETH 1979977475230908000
+* permit sweep (0 ETH at stealth): gas 130122 paid by relayer, inbox USD 246500000000000000000, left at stealth 0
+E2E OK
