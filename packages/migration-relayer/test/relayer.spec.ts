@@ -143,13 +143,13 @@ describe("MigrationRelayer.migrate", () => {
     expect(sent).toHaveLength(0);
   });
 
-  it("does not count a broadcast that never reached the chain against the budget", async () => {
+  it("does not count a broadcast the node refused against the budget", async () => {
     const fc = fakeClient();
     let fail = 2;
     fc.client.sendRawTransaction = async (signed) => {
       if (fail > 0) {
         fail -= 1;
-        throw new Error("HTTP request failed. Status: 502");
+        throw new Error("rejected: invalid transaction");
       }
       return fc.broadcast(signed);
     };
@@ -369,6 +369,23 @@ describe("MigrationRelayer.migrate", () => {
     const res = await relayer.migrate([good(1)]);
     expect(res.errors["1"]).toMatch(/more gas than a migration/);
     expect(fc.sent).toHaveLength(0);
+  });
+
+  it("a broadcast with no answer still reserves its nonce for the next batch", async () => {
+    const fc = fakeClient();
+    let first = true;
+    fc.client.sendRawTransaction = async (signed) => {
+      if (first) {
+        first = false;
+        throw new HttpRequestError({ url: "https://rpc.invalid", status: 504 });
+      }
+      return fc.broadcast(signed);
+    };
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const res = await relayer.migrate([good(1), good(2)]);
+    expect(res.errors["1"]).toBe("network unavailable, try again");
+    expect(res.success).toEqual(["2"]);
+    expect(fc.sent.map((s) => s.nonce)).toEqual([1]); // not 0 again
   });
 
   it("keeps a remembered hash when the RPC cannot be asked about it", async () => {

@@ -461,6 +461,10 @@ export class MigrationRelayer {
         // shown it yet (a load-balanced RPC can ask a different backend).
         // Keep the hash, so a retry checks it again before sending anything.
         if (isTransportError(e)) {
+          // Treat it as possibly sent: the next send must not reuse its nonce,
+          // and its gas counts against the budget.
+          this.lastNonce.set(tx.chainId, { nonce, at: now });
+          window.push({ at: now, calls });
           throw new RelayRefused("network unavailable, try again", {
             cause: e,
           });
