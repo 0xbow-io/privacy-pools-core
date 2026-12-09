@@ -5,7 +5,6 @@ import {
   http,
   HttpRequestError,
   LimitExceededRpcError,
-  RpcRequestError,
   TimeoutError,
   keccak256,
   TransactionNotFoundError,
@@ -100,12 +99,15 @@ export class StatusUnavailable extends Error {
 }
 
 /**
- * Why a simulation failed. viem wraps a transport failure (no answer, HTTP
- * error, timeout) in HttpRequestError or TimeoutError, and a node's answer in
- * an RpcRequestError. A node that answered evaluated the call, so that is a
- * revert, except for rate limiting and our own empty balance.
+ * Why a simulation failed. Only an EVM failure is a revert (stale proofs,
+ * spent notes): the caller should rebuild. Anything else, a transport failure
+ * or a node-side error like "header not found", "missing trie node" or
+ * "internal error", is the RPC, and the caller should just retry.
  */
 export type SimulationFailure = "revert" | "network" | "funds";
+
+const REVERT_TEXT =
+  /execution reverted|revert|EVM error|invalid opcode|out of gas|stack underflow|bad instruction/i;
 
 export const classifySimulationError = (e: unknown): SimulationFailure => {
   const msg = e instanceof Error ? e.message : String(e);
@@ -119,15 +121,9 @@ export const classifySimulationError = (e: unknown): SimulationFailure => {
         (x as { status?: number }).status === 429,
     );
     if (transport) return "network";
-    if (
-      e.walk(
-        (x) =>
-          x instanceof RpcRequestError || x instanceof ExecutionRevertedError,
-      )
-    )
-      return "revert";
+    if (e.walk((x) => x instanceof ExecutionRevertedError)) return "revert";
   }
-  return /execution reverted/i.test(msg) ? "revert" : "network";
+  return REVERT_TEXT.test(msg) ? "revert" : "network";
 };
 
 /** Kept for callers that only need the yes/no answer. */
@@ -137,7 +133,7 @@ export const isRevert = (e: unknown): boolean =>
 /** The send collided with another transaction for the same nonce. */
 const isNonceConflict = (e: unknown): boolean => {
   const msg = e instanceof Error ? e.message : String(e);
-  return /nonce too low|already known|replacement transaction underpriced|nonce has already been used/i.test(
+  return /nonce too low|replacement transaction underpriced|nonce has already been used/i.test(
     msg,
   );
 };
@@ -414,6 +410,12 @@ export class MigrationRelayer {
         // "already known", "nonce too low" after our own tx landed, or a
         // timeout after the node took it: the send worked.
         if (await landed(client, hash)) {
+          window.push({ at: now, calls });
+          this.afterSend(chain, client);
+          return hash;
+        }
+        // The node already holds this exact signed tx: it was sent.
+        if (/already known/i.test(e instanceof Error ? e.message : String(e))) {
           window.push({ at: now, calls });
           this.afterSend(chain, client);
           return hash;

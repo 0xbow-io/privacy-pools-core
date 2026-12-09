@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { HttpRequestError } from "viem";
 import { handle, MAX_BODY_BYTES } from "../src/http.js";
 import { handler as lambdaHandler } from "../src/adapters/lambda.js";
 import { fetchHandler } from "../src/adapters/web.js";
@@ -218,5 +219,23 @@ describe("loadConfig", () => {
       expect((e as Error).message).toContain("allowedPools");
       expect((e as Error).message).not.toContain(TEST_KEY.slice(2, 20));
     }
+  });
+});
+
+describe("redact", () => {
+  it("drops request bodies, raw txs and calldata from viem errors", async () => {
+    const { redact } = await import("../src/logger.js");
+    const raw = `0x02f8${"ab".repeat(120)}`;
+    const err = new HttpRequestError({
+      url: "https://rpc.example/v2/SECRETKEY",
+      body: { method: "eth_sendRawTransaction", params: [raw] },
+      status: 504,
+    });
+    const out = redact(err);
+    expect(out).not.toContain("SECRETKEY");
+    expect(out).not.toContain(raw.slice(0, 40));
+    expect(redact(new Error(`failed. data: ${raw}`))).not.toContain(
+      raw.slice(0, 40),
+    );
   });
 });

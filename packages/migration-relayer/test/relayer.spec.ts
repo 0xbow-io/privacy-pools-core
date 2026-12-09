@@ -479,3 +479,43 @@ describe("classifySimulationError", () => {
     expect(classifySimulationError(nodeError)).toBe("funds");
   });
 });
+
+describe("node errors that are not reverts", () => {
+  it("header not found / internal error: network, not revert", () => {
+    const err = (message: string, code: number) =>
+      new RpcRequestError({
+        body: {},
+        url: "https://rpc.invalid",
+        error: { code, message },
+      });
+    expect(classifySimulationError(err("header not found", -32000))).toBe(
+      "network",
+    );
+    expect(classifySimulationError(err("missing trie node abc", -32000))).toBe(
+      "network",
+    );
+    expect(classifySimulationError(err("internal error", -32603))).toBe(
+      "network",
+    );
+    expect(classifySimulationError(err("execution reverted", 3))).toBe(
+      "revert",
+    );
+  });
+});
+
+describe("already known", () => {
+  it("counts our own tx as sent even before the queried backend shows it", async () => {
+    const fc = fakeClient();
+    let h: Hash | undefined;
+    fc.client.sendRawTransaction = async (signed) => {
+      h = await fc.broadcast(signed);
+      fc.known.delete(h); // load-balanced: this backend has not seen it
+      throw new Error("already known");
+    };
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const res = await relayer.migrate([good(1)]);
+    expect(res.success).toEqual(["1"]);
+    expect(res.tracking["1"]?.supertxHash).toBe(h);
+    expect(fc.sent).toHaveLength(1);
+  });
+});
