@@ -503,6 +503,35 @@ describe("node errors that are not reverts", () => {
   });
 });
 
+describe("errors after the first simulation", () => {
+  it("a re-simulation that reverts after a nonce collision says so", async () => {
+    const fc = fakeClient();
+    let calls = 0;
+    fc.client.estimateGas = async () => {
+      calls += 1;
+      if (calls > 1)
+        throw new Error("execution reverted: NullifierAlreadySpent");
+      return 100_000n;
+    };
+    fc.client.sendRawTransaction = async () => {
+      throw new Error("nonce too low");
+    };
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const res = await relayer.migrate([good(1)]);
+    expect(res.errors["1"]).toBe("simulation reverted");
+  });
+
+  it("a nonce read that times out says retry", async () => {
+    const fc = fakeClient();
+    fc.client.getLatestNonce = async () => {
+      throw new HttpRequestError({ url: "https://rpc.invalid", status: 504 });
+    };
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const res = await relayer.migrate([good(1)]);
+    expect(res.errors["1"]).toBe("network unavailable, try again");
+  });
+});
+
 describe("already known", () => {
   it("counts our own tx as sent even before the queried backend shows it", async () => {
     const fc = fakeClient();

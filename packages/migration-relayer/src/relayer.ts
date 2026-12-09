@@ -261,7 +261,7 @@ export class MigrationRelayer {
         result.tracking[txId] = { supertxHash: hash };
         logger.info("migration sent", { chainId: tx.chainId });
       } catch (e) {
-        const reason = e instanceof RelayRefused ? e.message : "send failed";
+        const reason = e instanceof RelayRefused ? e.message : reasonFor(e);
         result.failed.push(txId);
         result.errors[txId] = reason;
         logger.error("migration not sent", {
@@ -525,5 +525,22 @@ const reusable = async (client: ChainClient, hash: Hash): Promise<boolean> => {
     return await client.isKnownTransaction(hash);
   } catch {
     return false;
+  }
+};
+
+/**
+ * The caller-facing reason for an error that was not already turned into a
+ * RelayRefused (the re-simulation after a nonce collision, nonce and fee
+ * reads). Same three answers as the first simulation, so the site can tell
+ * "rebuild proofs" from "retry".
+ */
+const reasonFor = (e: unknown): string => {
+  switch (classifySimulationError(e)) {
+    case "revert":
+      return "simulation reverted";
+    case "funds":
+      return "relayer is out of gas funds, try again later";
+    default:
+      return "network unavailable, try again";
   }
 };
