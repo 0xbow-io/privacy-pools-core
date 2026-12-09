@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { ConfigError } from "../exceptions/base.exception.js";
 import { PrivateKey, ChainId } from "../types.js";
-import { JSONStringifyBigInt } from "../utils.js";
+import { JSONStringifyBigInt } from "../json.js";
 import { UpdateConfigBody, DeleteConfigBody, zRawConfig, zRawChainConfig } from "./schemas.js";
 import { AssetConfig, RawChainConfig, RawConfig, SafeConfig } from "./types.js";
 import { Address, getAddress } from "viem";

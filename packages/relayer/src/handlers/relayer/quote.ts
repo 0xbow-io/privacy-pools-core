@@ -5,10 +5,10 @@ import {
   isExceptionToken,
   RelayerConfig
 } from "../../config/index.js";
-import { QuoterError } from "../../exceptions/base.exception.js";
+import { ErrorCode, QuoterError, RelayerError } from "../../exceptions/base.exception.js";
 import { createModuleLogger } from "../../logger/index.js";
 import { QuoteRequest } from "../../middlewares/index.js";
-import { web3Provider } from "../../providers/index.js";
+import { sdkProvider, web3Provider } from "../../providers/index.js";
 import { quoteService } from "../../services/index.js";
 import { QuoteFee } from "../../services/quote.service.js";
 import { QuoteMarshall } from "../../types.js";
@@ -79,6 +79,52 @@ export async function relayQuoteHandler(
       relayTxCost,
       extraGasTxCost
     } = quote;
+
+    // The Entrypoint reverts any relay whose fee exceeds the pool's maxRelayFeeBPS,
+    // so refuse to quote (and sign a commitment for) a fee that can never be relayed.
+    // Fail closed: without the cap we could sign a commitment the Entrypoint rejects.
+    let maxRelayFeeBPS: bigint;
+    try {
+      ({ maxRelayFeeBPS } = await sdkProvider.getAssetConfig(chainId, asset));
+    } catch (e) {
+      if (e instanceof RelayerError && e.code === ErrorCode.ASSET_NOT_SUPPORTED) {
+        return next(QuoterError.assetNotSupported(`Asset ${asset} has no pool on chain ${chainId}`));
+      }
+      logger.error("Failed to read pool config", {
+        chain_id: chainId,
+        asset,
+        error: e instanceof Error ? e.message : String(e),
+      });
+      return next(QuoterError.poolConfigUnavailable(`Could not read max relay fee for asset ${asset} on chain ${chainId}`));
+    }
+    if (feeBPS > maxRelayFeeBPS) {
+      // The variable part of the fee scales with 1/amount, so the smallest amount
+      // that fits under the pool cap at the current gas price is:
+      //   amountIn * (feeBPS - base) / (maxRelayFeeBPS - base)
+      const variableFeeBPS = feeBPS - assetConfig.fee_bps;
+      const headroomBPS = maxRelayFeeBPS - assetConfig.fee_bps;
+      const suggestedMinAmount = headroomBPS > 0n
+        ? (amountIn * variableFeeBPS + headroomBPS - 1n) / headroomBPS
+        : undefined;
+      logger.warn("Quoted fee exceeds pool's max relay fee", {
+        chain_id: chainId,
+        asset,
+        amount_in: amountIn.toString(),
+        fee_bps: feeBPS.toString(),
+        max_relay_fee_bps: maxRelayFeeBPS.toString(),
+        suggested_min_amount: suggestedMinAmount?.toString(),
+      });
+      return next(
+        QuoterError.feeExceedsPoolMax({
+          message: `Quoted fee ${feeBPS} BPS exceeds pool maximum ${maxRelayFeeBPS} BPS for asset ${asset}; increase the withdrawal amount`,
+          feeBPS: feeBPS.toString(),
+          maxRelayFeeBPS: maxRelayFeeBPS.toString(),
+          // Smallest withdrawal that fits under the cap at the current gas price;
+          // gas moves between quotes, so treat it as a floor, not a guarantee.
+          suggestedMinAmount: suggestedMinAmount?.toString(),
+        }),
+      );
+    }
 
     const recipient = req.body.recipient
       ? getAddress(req.body.recipient.toString())

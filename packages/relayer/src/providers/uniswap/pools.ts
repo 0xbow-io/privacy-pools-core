@@ -3,7 +3,7 @@ import { encodeRouteToPath, FeeAmount, Pool, Route as V3Route } from '@uniswap/v
 import { getAddress, getContract, toHex } from "viem";
 
 import { getV3Factory } from "./constants.js";
-import { web3Provider } from "../index.js";
+import { web3Provider } from "../web3.provider.js";
 import { v3PoolABI } from "./abis/v3pool.abi.js";
 import { ChainId } from "../../types.js";
 

@@ -2,7 +2,7 @@ import { Address } from "@0xbow/privacy-pools-core-sdk";
 import { TradingSdk, SupportedChainId, OrderKind, QuoteAndPost, OrderBookApi, EnrichedOrder, TradeParameters } from "@cowprotocol/cow-sdk";
 import { ViemAdapter } from "@cowprotocol/sdk-viem-adapter";
 import { createModuleLogger } from "../../logger/index.js";
-import { web3Provider } from "../index.js";
+import { web3Provider } from "../web3.provider.js";
 import { Quote, QuoteInNativeTokenParams, SwapProvider, SwapWithRefundParams } from "../swap.provider.interface.js";
 import { erc20Abi, Hex } from "viem";
 import { ChainId } from "../../types.js";
@@ -252,3 +252,4 @@ export class CowProvider implements SwapProvider {
   }
 }
 
+export const cowProvider = new CowProvider();

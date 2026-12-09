@@ -1,6 +1,6 @@
 import { Address, CustomSource, getContract } from "viem";
 
-import { web3Provider } from "../index.js";
+import { web3Provider } from "../web3.provider.js";
 import { Permit2ABI } from "./abis/permit2.abi.js";
 import { createPermitSingleData, PermitSingle } from "./permit2.js";
 import { ChainId } from "../../types.js";

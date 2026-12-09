@@ -110,3 +110,5 @@ export class Web3Provider implements IWeb3Provider {
   }
 
 }
+
+export const web3Provider = new Web3Provider();

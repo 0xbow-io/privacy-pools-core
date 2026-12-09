@@ -21,9 +21,7 @@ import { ChainId } from "./types.js";
 import { RelayerConfig } from "./config/config.js";
 
 
-export const JSONStringifyBigInt = (json_string: object) => {
-  return JSON.stringify(json_string, (_: string, v: unknown) => typeof v === 'bigint' ? v.toString() : v, 2);
-};
+export { JSONStringifyBigInt } from "./json.js";
 
 interface WithdrawalData {
   recipient: Address,

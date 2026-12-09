@@ -6,6 +6,7 @@ import { RelayerConfig } from "../config/index.js";
 import {
   BlockchainError,
   ConfigError,
+  ErrorCode,
   RelayerError,
   WithdrawalValidationError,
   ZkError,
@@ -14,11 +15,11 @@ import {
   RelayerResponse,
   WithdrawalPayload,
 } from "../interfaces/relayer/request.js";
-import { db, SdkProvider, UniswapProvider, web3Provider } from "../providers/index.js";
+import { db, sdkProvider, UniswapProvider, web3Provider } from "../providers/index.js";
 import { RelayerDatabase } from "../types/db.types.js";
 import { SdkProviderInterface } from "../types/sdk.types.js";
 import { decodeWithdrawalData, isNative, isViemError, parseSignals } from "../utils.js";
-import { quoteService } from "./index.js";
+import { quoteService } from "./quote.service.js";
 import { Web3Provider } from "../providers/web3.provider.js";
 import { FeeCommitment } from "../interfaces/relayer/common.js";
 import { uniswapProvider } from "../providers/index.js";
@@ -44,7 +45,7 @@ export class PrivacyPoolRelayer {
    */
   constructor() {
     this.db = db;
-    this.sdkProvider = new SdkProvider();
+    this.sdkProvider = sdkProvider;
     this.web3Provider = web3Provider;
     this.uniswapProvider = uniswapProvider;
   }
@@ -291,6 +292,23 @@ export class PrivacyPoolRelayer {
 
     if (error) {
       throw WithdrawalValidationError.assetNotSupported(error);
+    }
+
+    // The Entrypoint reverts with RelayFeeGreaterThanMax past this bound; reject
+    // here instead of burning gas on a relay tx that cannot succeed.
+    let maxRelayFeeBPS: bigint;
+    try {
+      ({ maxRelayFeeBPS } = await this.sdkProvider.getAssetConfig(chainId, assetAddress));
+    } catch (e) {
+      if (e instanceof RelayerError && e.code === ErrorCode.ASSET_NOT_SUPPORTED) {
+        throw WithdrawalValidationError.assetNotSupported(e.details as string);
+      }
+      throw e;
+    }
+    if (relayFeeBPS > maxRelayFeeBPS) {
+      throw WithdrawalValidationError.feeTooHigh(
+        `Relay fee ${relayFeeBPS} BPS exceeds pool maximum ${maxRelayFeeBPS} BPS for asset ${assetAddress}`,
+      );
     }
 
     if (wp.feeCommitment) {

@@ -4,7 +4,7 @@ import { Account, Address, getAddress, getContract, GetContractReturnType, Hex, 
 import { privateKeyToAccount } from 'viem/accounts';
 
 import { BlockchainError, RelayerError } from '../../exceptions/base.exception.js';
-import { web3Provider } from '../../providers/index.js';
+import { web3Provider } from '../web3.provider.js';
 import { isViemError } from '../../utils.js';
 import { IERC20MinimalABI } from './abis/erc20.abi.js';
 import { FactoryV3ABI } from './abis/factoryV3.abi.js';
@@ -580,3 +580,5 @@ export class UniswapProvider implements SwapProvider {
     return txHash;
   }
 }
+
+export const uniswapProvider = new UniswapProvider();
