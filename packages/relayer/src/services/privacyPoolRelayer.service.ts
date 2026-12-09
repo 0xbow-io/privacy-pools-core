@@ -116,19 +116,38 @@ export class PrivacyPoolRelayer {
         }
         throw error;
       }
-      // const response = { hash: "0x" }
 
-      let txSwap;
-      if (extraGas) {
-        txSwap = await this.swapForNativeAndFund(req.scope, req.withdrawal, req.proof, chainId, response.receipt);
+      // From here the withdrawal is final on-chain. Nothing below may turn it
+      // into a failure response: the client would think its note is unspent
+      // and retry, and the stored request would lose the relay hash.
+      try {
+        await this.db.updateBroadcastedRequest(requestId, response.hash);
+      } catch (dbError) {
+        logger.error("Failed to record relayed request", { requestId, txHash: response.hash, error: dbError });
       }
 
-      await this.db.updateBroadcastedRequest(requestId, response.hash);
+      let txSwap: string | undefined;
+      let swapError: string | undefined;
+      if (extraGas) {
+        try {
+          txSwap = await this.swapForNativeAndFund(req.scope, req.withdrawal, req.proof, chainId, response.receipt);
+        } catch (error) {
+          swapError = error instanceof RelayerError
+            ? redactUrls(error.toPrettyString())
+            : safeChainErrorMessage(error);
+          logger.error("Extra-gas swap failed after a successful relay", {
+            requestId,
+            txHash: response.hash,
+            error: swapError,
+          });
+        }
+      }
 
       return {
         success: true,
         txHash: response.hash,
         txSwap,
+        swapError,
         timestamp,
         requestId,
       };
