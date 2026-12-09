@@ -153,7 +153,7 @@ describe("MigrationRelayer.migrate", () => {
       return fc.broadcast(signed);
     };
     const relayer = new MigrationRelayer(
-      config({}, { maxSendsPerHour: 1 }),
+      config({}, { maxCallsPerHour: 1 }),
       () => fc.client,
     );
     const res = await relayer.migrate([good(1), good(2), good(3)]);
@@ -179,6 +179,41 @@ describe("MigrationRelayer.migrate", () => {
     expect(signed[1]).toBe(2_500_000_000n);
   });
 
+  it("counts withdraw calls, not transactions, against the budget", async () => {
+    const fc = fakeClient();
+    const relayer = new MigrationRelayer(
+      config({}, { maxCallsPerHour: 2 }),
+      () => fc.client,
+    );
+    const three = {
+      ...good(1),
+      callData: batch(
+        [1n, 2n, 3n].map((s) => ({
+          target: POOL,
+          callData: withdrawCall(0n, s),
+        })),
+      ),
+    };
+    const res = await relayer.migrate([three]);
+    expect(res.errors["1"]).toMatch(/busy/);
+    expect(fc.sent).toHaveLength(0);
+  });
+
+  it("does not hand back a remembered hash that reverted on chain", async () => {
+    const fc = fakeClient();
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const first = await relayer.migrate([good(1)]);
+    const reverted = first.tracking["1"]?.supertxHash;
+    fc.client.getReceiptStatus = async (h) =>
+      h === reverted ? "reverted" : null;
+    fc.client.estimateGas = async () => {
+      throw new Error("execution reverted: NullifierAlreadySpent");
+    };
+    const retry = await relayer.migrate([good(1)]);
+    expect(retry.success).toEqual([]);
+    expect(retry.errors["1"]).toBe("simulation reverted");
+  });
+
   it("refuses to queue behind a backlog of unmined sends", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const fc = fakeClient();
@@ -196,7 +231,7 @@ describe("MigrationRelayer.migrate", () => {
     let t = 1_000_000;
     const { client, sent } = fakeClient();
     const relayer = new MigrationRelayer(
-      config({}, { maxSendsPerHour: 2 }),
+      config({}, { maxCallsPerHour: 2 }),
       () => client,
       () => t,
     );

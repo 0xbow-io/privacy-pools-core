@@ -110,7 +110,7 @@ export const chain = (overrides: Partial<ChainConfig> = {}): ChainConfig => ({
   rpcUrl: "https://rpc.invalid/key-abc",
   multicallAddress: MULTICALL3_ADDRESS,
   allowedPools: [POOL],
-  maxSendsPerHour: 30,
+  maxCallsPerHour: 30,
   ...overrides,
 });
 

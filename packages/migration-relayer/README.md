@@ -31,9 +31,16 @@ A zero-value withdraw is valid on chain any number of times: each one spends a
 nullifier and re-creates the note, so nothing in the calldata stops one note
 holder from looping migrations on our gas. Two things bound it:
 
-- `maxSendsPerHour` per chain (default 30). Over it, batches are refused with
+- `maxCallsPerHour` per chain (default 100). It counts withdraw() calls, not
+  transactions, since a batch carries up to 20 and gas scales with them. Over
+  it, batches are refused with
   `relayer is busy, try again later`.
 - Keep only a small float on the sender. Top it up when `LOW_BALANCE` fires.
+
+The budget is shared by everyone, so a looping caller can also use it up and
+make real migrations wait for the hour. The relayer cannot tell callers apart:
+the v1 site calls it server side, so every request comes from the site. A
+per-user limit would have to live in the site's `/api/migrate` route.
 
 The budget is counted per instance, which is another reason to run one.
 
@@ -75,7 +82,7 @@ own secret store, so the key is never in the repo or the image.
 `multicallAddress` defaults to the canonical Multicall3. Each tx offers up to 2x
 the base fee (only what is used is paid) so a short spike does not strand it.
 `maxFeePerGasGwei` caps that offer and refuses to send when even the plain
-estimate is above it. `maxSendsPerHour` is the gas budget above.
+estimate is above it. `maxCallsPerHour` is the gas budget above.
 `minBalanceEth` logs `LOW_BALANCE` after a send once the sender drops below it,
 an empty sender logs `OUT_OF_FUNDS`, and 3 or more unmined sends on a chain
 log `STUCK_TXS` and pause new sends (`relayer is busy`) until they clear. Alert
@@ -97,7 +104,7 @@ status poll; `serverless.yml` leaves it uncapped and relies on the collision
 handling. Vercel cannot cap instances either. With several instances, two
 sends at the same moment can still race (the later may replace the earlier if
 gas moved more than 10% in between), and the gas budget is per instance, so
-set `maxSendsPerHour` with that in mind.
+set `maxCallsPerHour` with that in mind.
 
 ## Deploy
 

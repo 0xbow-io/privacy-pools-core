@@ -212,8 +212,8 @@ export class MigrationRelayer {
   private readonly locks = new Map<number, Promise<unknown>>();
   /** chainId:keccak(calldata) -> hash of the send, for retries after a timeout. */
   private readonly recent = new Map<string, { hash: Hash; at: number }>();
-  /** Send times per chain over the last hour, for the spend budget. */
-  private readonly sends = new Map<number, number[]>();
+  /** Sends per chain over the last hour (time, withdraw calls), for the gas budget. */
+  private readonly sends = new Map<number, { at: number; calls: number }[]>();
 
   constructor(
     private readonly config: RelayerConfig,
@@ -302,18 +302,26 @@ export class MigrationRelayer {
     const key = `${tx.chainId}:${keccak256(tx.callData)}`;
     const already = this.recent.get(key);
     if (already) {
-      if (await landed(client, already.hash)) return already.hash;
+      if (await reusable(client, already.hash)) return already.hash;
       this.recent.delete(key);
     }
 
     // A zero-value withdraw can be repeated forever on the same funds (each
     // one re-creates the note), so nothing in the calldata can stop a caller
-    // from spending our gas in a loop. The hourly budget bounds that.
+    // from spending our gas in a loop. The hourly budget bounds that. It counts
+    // withdraw() calls, not transactions, because a batch carries up to
+    // maxCallsPerBatch of them and gas scales with the calls.
+    const calls = validateMigrationBatch(
+      tx,
+      chain,
+      this.config.maxCallsPerBatch,
+    );
     const window = (this.sends.get(tx.chainId) ?? []).filter(
-      (t) => now - t < HOUR_MS,
+      (s) => now - s.at < HOUR_MS,
     );
     this.sends.set(tx.chainId, window);
-    if (window.length >= chain.maxSendsPerHour) {
+    const used = window.reduce((n, s) => n + s.calls, 0);
+    if (used + calls > chain.maxCallsPerHour) {
       throw new RelayRefused("relayer is busy, try again later");
     }
 
@@ -406,7 +414,7 @@ export class MigrationRelayer {
         // "already known", "nonce too low" after our own tx landed, or a
         // timeout after the node took it: the send worked.
         if (await landed(client, hash)) {
-          window.push(now);
+          window.push({ at: now, calls });
           this.afterSend(chain, client);
           return hash;
         }
@@ -426,7 +434,7 @@ export class MigrationRelayer {
       }
       // Only sends that reached the chain count against the budget, so a
       // flaky RPC cannot lock out valid migrations.
-      window.push(now);
+      window.push({ at: now, calls });
       this.afterSend(chain, client);
       return hash;
     }
@@ -484,6 +492,22 @@ export class MigrationRelayer {
 const landed = async (client: ChainClient, hash: Hash): Promise<boolean> => {
   try {
     if ((await client.getReceiptStatus(hash)) !== null) return true;
+    return await client.isKnownTransaction(hash);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * A remembered hash is only worth handing back if it is still pending or it
+ * succeeded. A reverted one is a failed migration, so the batch is sent again
+ * (and re-simulated first, which refuses it if the proofs are now stale).
+ */
+const reusable = async (client: ChainClient, hash: Hash): Promise<boolean> => {
+  try {
+    const receipt = await client.getReceiptStatus(hash);
+    if (receipt === "success") return true;
+    if (receipt === "reverted") return false;
     return await client.isKnownTransaction(hash);
   } catch {
     return false;
