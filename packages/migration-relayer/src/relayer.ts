@@ -215,7 +215,10 @@ export class MigrationRelayer {
   /** Sends per chain over the last hour (time, withdraw calls), for the gas budget. */
   private readonly sends = new Map<number, { at: number; calls: number }[]>();
   /** Last nonce this instance broadcast per chain, to cover a lagging pending count. */
-  private readonly lastNonce = new Map<number, { nonce: number; at: number }>();
+  private readonly lastNonce = new Map<
+    number,
+    { nonce: number; at: number; hash: Hash }
+  >();
 
   constructor(
     private readonly config: RelayerConfig,
@@ -420,8 +423,13 @@ export class MigrationRelayer {
       // trust the node, so a dropped tx does not leave a gap behind it.
       let nonce = await client.getPendingNonce(this.address);
       const last = this.lastNonce.get(tx.chainId);
-      if (last && now - last.at < NONCE_MEMORY_MS && last.nonce + 1 > nonce)
-        nonce = last.nonce + 1;
+      if (last && now - last.at < NONCE_MEMORY_MS && last.nonce + 1 > nonce) {
+        // Only build on our last nonce if that tx is really out there. If the
+        // node never got it (a broadcast with no answer), following it would
+        // leave a gap that every later send queues behind and never mines.
+        if (await seen(client, last.hash)) nonce = last.nonce + 1;
+        else this.lastNonce.delete(tx.chainId);
+      }
       const signed = await client.signTransaction({
         to: tx.to,
         data: tx.callData,
@@ -440,14 +448,14 @@ export class MigrationRelayer {
         // "already known", "nonce too low" after our own tx landed, or a
         // timeout after the node took it: the send worked.
         if (await landed(client, hash)) {
-          this.lastNonce.set(tx.chainId, { nonce, at: now });
+          this.lastNonce.set(tx.chainId, { nonce, at: now, hash });
           window.push({ at: now, calls });
           this.afterSend(chain, client);
           return hash;
         }
         // The node already holds this exact signed tx: it was sent.
         if (/already known/i.test(e instanceof Error ? e.message : String(e))) {
-          this.lastNonce.set(tx.chainId, { nonce, at: now });
+          this.lastNonce.set(tx.chainId, { nonce, at: now, hash });
           window.push({ at: now, calls });
           this.afterSend(chain, client);
           return hash;
@@ -463,7 +471,7 @@ export class MigrationRelayer {
         if (isTransportError(e)) {
           // Treat it as possibly sent: the next send must not reuse its nonce,
           // and its gas counts against the budget.
-          this.lastNonce.set(tx.chainId, { nonce, at: now });
+          this.lastNonce.set(tx.chainId, { nonce, at: now, hash });
           window.push({ at: now, calls });
           throw new RelayRefused("network unavailable, try again", {
             cause: e,
@@ -492,7 +500,7 @@ export class MigrationRelayer {
       }
       // Only sends that reached the chain count against the budget, so a
       // flaky RPC cannot lock out valid migrations.
-      this.lastNonce.set(tx.chainId, { nonce, at: now });
+      this.lastNonce.set(tx.chainId, { nonce, at: now, hash });
       window.push({ at: now, calls });
       this.afterSend(chain, client);
       return hash;
@@ -606,4 +614,14 @@ const isTransportError = (e: unknown): boolean => {
   return /HTTP request failed|took too long|timed? ?out|ECONN|fetch failed|socket hang up/i.test(
     msg,
   );
+};
+
+/** Pending or mined, as far as this RPC can tell. An RPC error counts as not seen. */
+const seen = async (client: ChainClient, hash: Hash): Promise<boolean> => {
+  try {
+    if ((await client.getReceiptStatus(hash)) !== null) return true;
+    return await client.isKnownTransaction(hash);
+  } catch {
+    return false;
+  }
 };

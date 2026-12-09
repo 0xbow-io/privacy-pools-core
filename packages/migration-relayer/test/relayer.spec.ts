@@ -371,21 +371,40 @@ describe("MigrationRelayer.migrate", () => {
     expect(fc.sent).toHaveLength(0);
   });
 
-  it("a broadcast with no answer still reserves its nonce for the next batch", async () => {
+  it("a broadcast with no answer that did reach the node reserves its nonce", async () => {
     const fc = fakeClient();
     let first = true;
     fc.client.sendRawTransaction = async (signed) => {
       if (first) {
         first = false;
+        await fc.broadcast(signed); // the node took it
+        fc.state.nonce = 0; // but the pending count we read lags
         throw new HttpRequestError({ url: "https://rpc.invalid", status: 504 });
       }
       return fc.broadcast(signed);
     };
     const relayer = new MigrationRelayer(config(), () => fc.client);
     const res = await relayer.migrate([good(1), good(2)]);
-    expect(res.errors["1"]).toBe("network unavailable, try again");
-    expect(res.success).toEqual(["2"]);
-    expect(fc.sent.map((s) => s.nonce)).toEqual([1]); // not 0 again
+    // The first is seen on chain, so it is reported sent; the second does
+    // not reuse its nonce even though the pending count lagged.
+    expect(res.success).toEqual(["1", "2"]);
+    expect(fc.sent.map((s) => s.nonce)).toEqual([0, 1]);
+  });
+
+  it("does not build on a nonce whose broadcast never reached the node", async () => {
+    const fc = fakeClient();
+    let first = true;
+    fc.client.sendRawTransaction = async (signed) => {
+      if (first) {
+        first = false; // timed out, and the node never got it
+        throw new HttpRequestError({ url: "https://rpc.invalid", status: 504 });
+      }
+      return fc.broadcast(signed);
+    };
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    await relayer.migrate([good(1)]);
+    await relayer.migrate([good(2)]); // another user, seconds later
+    expect(fc.sent.map((s) => s.nonce)).toEqual([0]); // no gap at 0
   });
 
   it("keeps a remembered hash when the RPC cannot be asked about it", async () => {
