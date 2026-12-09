@@ -127,15 +127,15 @@ export const loadConfig = (
       maxFeePerGasWei:
         c.maxFeePerGasGwei === undefined
           ? undefined
-          : parseGwei(String(c.maxFeePerGasGwei)),
+          : parseGwei(decimal(c.maxFeePerGasGwei)),
       minBalanceWei:
         c.minBalanceEth === undefined
           ? undefined
-          : parseEther(String(c.minBalanceEth)),
+          : parseEther(decimal(c.minBalanceEth)),
       minPriorityFeeWei:
         c.minPriorityFeeGwei === undefined
           ? undefined
-          : parseGwei(String(c.minPriorityFeeGwei)),
+          : parseGwei(decimal(c.minPriorityFeeGwei)),
       maxCallsPerHour: c.maxCallsPerHour ?? 300,
     });
   }
@@ -155,3 +155,13 @@ export const loadConfig = (
     ),
   };
 };
+
+/**
+ * A config number as a plain decimal string for parseUnits. String(1e-7) is
+ * "1e-7", which viem rejects, and a tiny L2 tip floor is a realistic value.
+ */
+const decimal = (n: number): string =>
+  n.toLocaleString("fullwide", {
+    useGrouping: false,
+    maximumFractionDigits: 20,
+  });

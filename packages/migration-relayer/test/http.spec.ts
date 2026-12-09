@@ -186,6 +186,22 @@ describe("adapters", () => {
 });
 
 describe("loadConfig", () => {
+  it("accepts tiny decimals that JS would print in exponent form", () => {
+    const c = loadConfig({
+      RELAYER_PRIVATE_KEY: TEST_KEY,
+      CHAIN_CONFIGS: JSON.stringify({
+        "10": {
+          rpcUrl: "https://rpc.invalid",
+          allowedPools: [POOL],
+          minPriorityFeeGwei: 0.0000001,
+          minBalanceEth: 1e-7,
+        },
+      }),
+    });
+    expect(c.chains.get(10)?.minPriorityFeeWei).toBe(100n);
+    expect(c.chains.get(10)?.minBalanceWei).toBe(100_000_000_000n);
+  });
+
   it("reads chains, defaults Multicall3 and converts caps", () => {
     const c = loadConfig({
       RELAYER_PRIVATE_KEY: TEST_KEY,
