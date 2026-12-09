@@ -1,53 +1,57 @@
-import { NextFunction, Request, Response } from "express";
-import { randomBytes } from "crypto";
-import { ValidationError } from "../../exceptions/base.exception.js";
+import { createHash, timingSafeEqual } from "crypto";
+import { NextFunction, Request, RequestHandler, Response } from "express";
+import { AuthError, ConfigError } from "../../exceptions/base.exception.js";
+import { createModuleLogger } from "../../logger/index.js";
+
+export const MIN_ADMIN_API_KEY_LENGTH = 32;
 
 /**
- * Generate or retrieve the admin API key
- * Uses ADMIN_API_KEY env var if set, otherwise generates random 64-char string
- * @returns {string} The api-key
+ * Reads the admin API key from ADMIN_API_KEY.
+ *
+ * Returns null when it is unset or empty: the admin API is then disabled
+ * (no /admin routes are mounted). A key shorter than
+ * MIN_ADMIN_API_KEY_LENGTH is a misconfiguration and refuses startup.
+ * The key itself is never logged.
  */
-function getAdminApiKey(): string {
-  // TODO maybe apikey should be longer than 15 chars
-  const key = process.env.ADMIN_API_KEY || randomBytes(32).toString('hex');
-  
-  if (!process.env.ADMIN_API_KEY) {
-    console.info(`Generated random API key: ${key}`);
+export function resolveAdminApiKey(env: NodeJS.ProcessEnv = process.env): string | null {
+  const key = env["ADMIN_API_KEY"];
+  if (key === undefined || key === "") {
+    return null;
   }
-  
+  if (key.length < MIN_ADMIN_API_KEY_LENGTH) {
+    throw ConfigError.default(
+      `ADMIN_API_KEY must be at least ${MIN_ADMIN_API_KEY_LENGTH} characters`,
+    );
+  }
   return key;
 }
 
-// Generate the admin API key once at startup
-const ADMIN_API_KEY = getAdminApiKey();
+const sha256 = (value: string): Buffer => createHash("sha256").update(value).digest();
 
 /**
- * Middleware to validate admin API key
- * Requires "api-key" header with SHA256 hash value
+ * Middleware that requires the `x-api-key` header to equal the admin key.
+ * Both sides are hashed first so the comparison is constant-time and
+ * independent of the provided key's length. Provided keys are never logged.
  */
-export function adminMiddleware(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-) {
-  const apiKey = req.headers['x-api-key'];
-  
-  console.debug("Admin middleware: validating API key");
-  
-  if (!apiKey || apiKey === "") {
-    console.warn(`Admin middleware: Missing or empty api-key header: ${apiKey}`);
-    return next(ValidationError.invalidQuerystring({ // TODO make a new error for invalidapi key 403 
-      message: apiKey === "" ? "Invalid api-key" : "Missing api-key header"
-    }));
-  }
-  
-  if (apiKey !== ADMIN_API_KEY) {
-    console.warn(`Admin middleware: Invalid api-key: ${apiKey}`);
-    return next(ValidationError.invalidQuerystring({ 
-      message: "Invalid api-key" 
-    }));
-  }
-  
-  console.debug("Admin middleware: API key validated successfully");
-  next();
+export function createAdminMiddleware(adminApiKey: string): RequestHandler {
+  const logger = createModuleLogger(createAdminMiddleware);
+  const expected = sha256(adminApiKey);
+
+  return (req: Request, _res: Response, next: NextFunction) => {
+    const provided = req.headers["x-api-key"];
+    const valid =
+      typeof provided === "string" &&
+      provided !== "" &&
+      timingSafeEqual(sha256(provided), expected);
+
+    if (!valid) {
+      logger.warn("Admin API: rejected request with missing or invalid api key", {
+        method: req.method,
+        path: req.originalUrl,
+      });
+      return next(AuthError.unauthorized());
+    }
+
+    next();
+  };
 }

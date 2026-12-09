@@ -4,7 +4,7 @@ import express, { Express, NextFunction, Request, Response } from "express";
 import { getBuildInfo } from "./buildInfo.js";
 import { RelayerConfig } from "./config/index.js";
 import { createModuleLogger } from "./logger/index.js";
-import { adminMiddleware } from "./middlewares/admin/admin.middleware.js";
+import { createAdminMiddleware, resolveAdminApiKey } from "./middlewares/admin/admin.middleware.js";
 import {
   errorHandlerMiddleware,
   marshalResponseMiddleware,
@@ -67,8 +67,14 @@ export async function createApp(): Promise<Express> {
   // relayer route
   app.use("/relayer", relayerRouter());
 
-  // admin route
-  app.use("/admin", adminMiddleware, adminRouter());
+  // admin route: only mounted when ADMIN_API_KEY is set
+  const adminApiKey = resolveAdminApiKey();
+  if (adminApiKey) {
+    app.use("/admin", createAdminMiddleware(adminApiKey), adminRouter());
+    logger.info("Admin API enabled");
+  } else {
+    logger.info("Admin API disabled: ADMIN_API_KEY is not set");
+  }
 
   // Error and 404 handling
   app.use([errorHandlerMiddleware, notFoundMiddleware]);

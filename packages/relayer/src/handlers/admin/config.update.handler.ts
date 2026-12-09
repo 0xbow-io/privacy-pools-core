@@ -2,6 +2,7 @@ import { NextFunction, Response } from "express";
 import { ConfigChangeMarshall } from "../../types.js";
 import { UpdateConfigRequest } from "../../middlewares/admin/config.middleware.js";
 import { RelayerConfig } from "../../config/index.js";
+import { redactUrl } from "../../redact.js";
 
 /**
  * Handler for the relayer config endpoint.
@@ -19,7 +20,7 @@ export async function configUpdateHandler(
   try {
     const body = req.body;
 
-    console.debug(`call to /config with:`, body);
+    console.debug(`call to /config with:`, { ...body, rpc_url: redactUrl(body.rpc_url) });
 
     const config = new RelayerConfig();
     const newConfig = await config.updateConfig(body);

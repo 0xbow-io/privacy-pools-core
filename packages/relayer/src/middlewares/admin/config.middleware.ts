@@ -12,7 +12,7 @@ export function validateConfigUpdateMiddleware(
   next: NextFunction,
 ) {
   const result = validateConfigUpdateBody(req.body);
-  console.debug("Config: validating request: ", result);
+  console.debug("Config: validating request", { valid: result.success });
   if (!result.success) {
     const messages: string[] = [];
     result.errors?.forEach((e) => {
@@ -34,7 +34,7 @@ export function validateConfigDeleteMiddleware(
   next: NextFunction,
 ) {
   const result = validateConfigDeleteBody(req.body);
-  console.debug("Config Delete: validating request: ", result);
+  console.debug("Config Delete: validating request", { valid: result.success });
   if (!result.success) {
     const messages: string[] = [];
     result.errors?.forEach((e) => {

@@ -5,6 +5,7 @@ export enum ErrorCode {
   // Base errors
   UNKNOWN = "UNKNOWN",
   INVALID_INPUT = "INVALID_INPUT",
+  UNAUTHORIZED = "UNAUTHORIZED",
 
   // Withdrawal data assertions
   INVALID_DATA = "INVALID_DATA",
@@ -130,6 +131,21 @@ export class ValidationError extends RelayerError {
     );
   }
 
+}
+
+export class AuthError extends RelayerError {
+  constructor(
+    message: string,
+    code: ErrorCode = ErrorCode.UNAUTHORIZED,
+    details?: Record<string, unknown>,
+  ) {
+    super(message, code, details);
+    this.name = this.constructor.name;
+  }
+
+  public static unauthorized(): AuthError {
+    return new AuthError("Missing or invalid api key", ErrorCode.UNAUTHORIZED);
+  }
 }
 
 export class ZkError extends RelayerError {

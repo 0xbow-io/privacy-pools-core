@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { ConfigError } from "../exceptions/base.exception.js";
 import { PrivateKey, ChainId } from "../types.js";
 import { JSONStringifyBigInt } from "../json.js";
+import { redactUrl } from "../redact.js";
 import { UpdateConfigBody, DeleteConfigBody, zRawConfig, zRawChainConfig } from "./schemas.js";
 import { AssetConfig, RawChainConfig, RawConfig, SafeConfig } from "./types.js";
 import { Address, getAddress } from "viem";
@@ -501,11 +502,11 @@ export class RelayerConfig {
 
     }
 
-    logger.debug("parsing updated config", { ...updateBody });
+    logger.debug("parsing updated config", { ...updateBody, rpc_url: redactUrl(updateBody.rpc_url) });
     const serializedChain = JSON.parse(JSONStringifyBigInt(updatedChain));
     const validatedChain = zRawChainConfig.parse(serializedChain);
     result.chains[chainIndex] = validatedChain;
-    logger.info("config successfully updated", { ...updateBody });
+    logger.info("config successfully updated", { ...updateBody, rpc_url: redactUrl(updateBody.rpc_url) });
 
     return result;
   }
@@ -535,6 +536,7 @@ function warnings(config: z.infer<typeof zRawConfig>) {
     const { signer_private_key, ...publicConfig } = chainConfig;  // eslint-disable-line @typescript-eslint/no-unused-vars
     logger.debug(`Resolved config for ${chainId}`, {
       ...publicConfig,
+      rpc_url: redactUrl(publicConfig.rpc_url),
       fee_receiver_address: config.defaults?.fee_receiver_address,
       entrypoint_address: config.defaults?.entrypoint_address,
     });
