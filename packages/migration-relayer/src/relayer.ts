@@ -418,8 +418,20 @@ export class MigrationRelayer {
           this.afterSend(chain, client);
           return hash;
         }
+        if (isNonceConflict(e)) {
+          this.recent.delete(key);
+          if (attempt === 0) continue;
+          throw e;
+        }
+        // No answer from the RPC: the node may have taken the tx and just not
+        // shown it yet (a load-balanced RPC can ask a different backend).
+        // Keep the hash, so a retry checks it again before sending anything.
+        if (classifySimulationError(e) === "network") {
+          throw new RelayRefused("network unavailable, try again", {
+            cause: e,
+          });
+        }
         this.recent.delete(key);
-        if (attempt === 0 && isNonceConflict(e)) continue;
         if (classifySimulationError(e) === "funds") {
           logger.warn("OUT_OF_FUNDS", {
             chainId: chain.chainId,

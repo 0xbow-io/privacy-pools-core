@@ -112,7 +112,7 @@ describe("MigrationRelayer.migrate", () => {
     const relayer = new MigrationRelayer(config(), () => client);
     const res = await relayer.migrate([good(1)]);
     expect(JSON.stringify(res)).not.toContain("SECRETKEY");
-    expect(res.errors["1"]).toBe("send failed");
+    expect(res.errors["1"]).toBe("network unavailable, try again");
     const logged = err.mock.calls.map((c) => String(c[0])).join("\n");
     expect(logged).not.toContain("SECRETKEY");
     expect(logged).toContain("<url>");
@@ -330,6 +330,24 @@ describe("MigrationRelayer.migrate", () => {
     expect(res.success).toEqual(["1"]);
     const retry = await relayer.migrate([good(1)]);
     expect(retry.tracking["1"]).toEqual(res.tracking["1"]);
+    expect(fc.sent).toHaveLength(1);
+  });
+
+  it("keeps the hash after a broadcast with no answer, so a retry finds the tx once it shows up", async () => {
+    const fc = fakeClient();
+    let hidden: Hash | undefined;
+    fc.client.sendRawTransaction = async (signed) => {
+      hidden = await fc.broadcast(signed);
+      fc.known.delete(hidden); // the backend we query has not seen it yet
+      throw new HttpRequestError({ url: "https://rpc.invalid", status: 504 });
+    };
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const res = await relayer.migrate([good(1)]);
+    expect(res.errors["1"]).toBe("network unavailable, try again");
+    fc.known.add(hidden as Hash); // now it shows up
+    const retry = await relayer.migrate([good(1)]);
+    expect(retry.success).toEqual(["1"]);
+    expect(retry.tracking["1"]?.supertxHash).toBe(hidden);
     expect(fc.sent).toHaveLength(1);
   });
 
