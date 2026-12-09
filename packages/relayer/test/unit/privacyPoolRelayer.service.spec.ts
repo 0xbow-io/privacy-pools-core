@@ -144,6 +144,8 @@ vi.mock("../../src/providers/index.js", () => {
       createNewRequest: vi.fn(),
       updateBroadcastedRequest: vi.fn(),
       updateFailedRequest: vi.fn(),
+      recordRelayRevert: vi.fn(),
+      countRelayReverts: vi.fn().mockResolvedValue(0),
       run: vi.fn()
     },
     SdkProvider: vi.fn(() => mockSdkProvider)
@@ -157,6 +159,8 @@ vi.mock("../mocks/db.mock.js", () => ({
     createNewRequest: vi.fn(),
     updateBroadcastedRequest: vi.fn(),
     updateFailedRequest: vi.fn(),
+    recordRelayRevert: vi.fn(),
+    countRelayReverts: vi.fn().mockResolvedValue(0),
     run: vi.fn()
   }))
 }));
@@ -179,6 +183,8 @@ vi.mock("../../src/services/privacyPoolRelayer.service.js", () => {
         createNewRequest: vi.fn(),
         updateBroadcastedRequest: vi.fn(),
         updateFailedRequest: vi.fn(),
+        recordRelayRevert: vi.fn(),
+        countRelayReverts: vi.fn().mockResolvedValue(0),
         run: vi.fn()
       };
       this.sdkProvider = {

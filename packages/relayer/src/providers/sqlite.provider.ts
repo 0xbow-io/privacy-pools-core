@@ -39,6 +39,16 @@ CREATE TABLE IF NOT EXISTS requests (
 );
 `;
 
+  /** Relays that were mined and reverted, used to stop free resubmission loops. */
+  private createTableRelayReverts = `
+CREATE TABLE IF NOT EXISTS relay_reverts (
+    chain_id INTEGER NOT NULL,
+    nullifier TEXT NOT NULL,
+    timestamp INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS relay_reverts_lookup ON relay_reverts (chain_id, nullifier, timestamp);
+`;
+
   /**
    * Initializes the database with the given path.
    */
@@ -70,6 +80,7 @@ CREATE TABLE IF NOT EXISTS requests (
         filename: this.dbPath,
       });
       await this.db.run(this.createTableRequest);
+      await this.db.exec(this.createTableRelayReverts);
     } catch (error) {
       logger.error(`sqlite_init_error: ${error}`);
     }
@@ -143,6 +154,21 @@ CREATE TABLE IF NOT EXISTS requests (
     `,
       [RequestStatus.FAILED, errorMessage, requestId],
     );
+  }
+
+  async recordRelayRevert(chainId: number, nullifierHash: string, timestamp: number): Promise<void> {
+    await this.db.run(
+      `INSERT INTO relay_reverts (chain_id, nullifier, timestamp) VALUES (?, ?, ?)`,
+      [chainId, nullifierHash, timestamp],
+    );
+  }
+
+  async countRelayReverts(chainId: number, nullifierHash: string, since: number): Promise<number> {
+    const row = await this.db.get<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM relay_reverts WHERE chain_id = ? AND nullifier = ? AND timestamp >= ?`,
+      [chainId, nullifierHash, since],
+    );
+    return row?.count ?? 0;
   }
 }
 

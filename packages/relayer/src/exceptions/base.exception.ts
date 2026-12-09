@@ -18,6 +18,8 @@ export enum ErrorCode {
   CONTEXT_MISMATCH = "CONTEXT_MISMATCH",
   RELAYER_COMMITMENT_REJECTED = "RELAYER_COMMITMENT_REJECTED",
   REQUEST_IN_FLIGHT = "REQUEST_IN_FLIGHT",
+  RELAY_REVERT_LIMIT = "RELAY_REVERT_LIMIT",
+  RELAY_GAS_TOO_HIGH = "RELAY_GAS_TOO_HIGH",
   INSUFFICIENT_WITHDRAWN_VALUE = "INSUFFICIENT_WITHDRAWN_VALUE",
   MISMATCHING_WITHDRAWN_VALUE = "MISMATCHING_WITHDRAWN_VALUE",
   ASSET_NOT_SUPPORTED = "ASSET_NOT_SUPPORTED",
@@ -247,6 +249,22 @@ export class WithdrawalValidationError extends RelayerError {
     return new WithdrawalValidationError(
       "Fee is higher than the maximum allowed by the pool",
       ErrorCode.FEE_TOO_HIGH,
+      details,
+    );
+  }
+
+  public static revertLimitReached(details: string) {
+    return new WithdrawalValidationError(
+      "Relays for this note reverted too often; try again later",
+      ErrorCode.RELAY_REVERT_LIMIT,
+      details,
+    );
+  }
+
+  public static relayGasTooHigh(details: string) {
+    return new WithdrawalValidationError(
+      "Relay transaction needs more gas than the relayer allows",
+      ErrorCode.RELAY_GAS_TOO_HIGH,
       details,
     );
   }

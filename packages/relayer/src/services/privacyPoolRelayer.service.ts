@@ -28,6 +28,7 @@ import { Withdrawal, WithdrawalProof } from "@0xbow/privacy-pools-core-sdk";
 import { privateKeyToAccount } from "viem/accounts";
 import { ChainId } from "../types.js";
 import { redactUrls, safeChainErrorMessage } from "../redact.js";
+import { createModuleLogger } from "../logger/index.js";
 
 /**
  * Nullifiers of requests currently being processed, keyed `${chainId}:${nullifierHash}`.
@@ -38,6 +39,15 @@ import { redactUrls, safeChainErrorMessage } from "../redact.js";
  * several instances needs a shared lock instead.
  */
 const inFlightNullifiers = new Set<string>();
+
+/**
+ * A relay that passes simulation but reverts on-chain leaves the note unspent,
+ * so it could be resubmitted forever at the relayer's expense (e.g. a native
+ * recipient contract that reverts only on-chain). After this many reverts in
+ * the window, the note is refused until the window passes.
+ */
+export const MAX_RELAY_REVERTS = 2;
+export const RELAY_REVERT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Class representing the Privacy Pool Relayer, responsible for processing withdrawal requests.
@@ -76,6 +86,7 @@ export class PrivacyPoolRelayer {
     try {
       await this.db.createNewRequest(requestId, timestamp, req);
       inFlightKey = acquireInFlight(req, chainId);
+      await this.assertBelowRevertLimit(req, chainId, timestamp);
       await this.validateWithdrawal(req, chainId);
 
       const extraGas = req.feeCommitment?.extraGas ?? false;
@@ -91,7 +102,15 @@ export class PrivacyPoolRelayer {
           throw RelayerError.unknown(`Missing wrapped native token for chain ${chainId}`);
       }
 
-      const response = await this.broadcastWithdrawal(req, chainId);
+      let response: { hash: string; receipt: TransactionReceipt; };
+      try {
+        response = await this.broadcastWithdrawal(req, chainId);
+      } catch (error) {
+        if (error instanceof BlockchainError && error.code === ErrorCode.TRANSACTION_REVERTED) {
+          await this.recordRelayRevert(req, chainId);
+        }
+        throw error;
+      }
       // const response = { hash: "0x" }
 
       let txSwap;
@@ -126,6 +145,30 @@ export class PrivacyPoolRelayer {
       if (inFlightKey !== undefined) {
         inFlightNullifiers.delete(inFlightKey);
       }
+    }
+  }
+
+  private async assertBelowRevertLimit(req: WithdrawalPayload, chainId: ChainId, now: number) {
+    const { existingNullifierHash } = parseSignals(req.proof.publicSignals);
+    const reverts = await this.db.countRelayReverts(
+      chainId,
+      existingNullifierHash.toString(),
+      now - RELAY_REVERT_WINDOW_MS,
+    );
+    if (reverts >= MAX_RELAY_REVERTS) {
+      throw WithdrawalValidationError.revertLimitReached(
+        `Nullifier ${existingNullifierHash.toString(16)} on chain ${chainId}: ${reverts} reverted relays in the last 24h`,
+      );
+    }
+  }
+
+  private async recordRelayRevert(req: WithdrawalPayload, chainId: ChainId) {
+    try {
+      const { existingNullifierHash } = parseSignals(req.proof.publicSignals);
+      await this.db.recordRelayRevert(chainId, existingNullifierHash.toString(), Date.now());
+    } catch (error) {
+      // Never let bookkeeping hide the revert itself.
+      logger.error("Failed to record relay revert", { chain_id: chainId, error });
     }
   }
 
@@ -214,7 +257,9 @@ export class PrivacyPoolRelayer {
     try {
       result = await this.sdkProvider.broadcastWithdrawal(withdrawal, chainId);
     } catch (error) {
-      if (isViemError(error)) {
+      if (error instanceof RelayerError) {
+        throw error;
+      } else if (isViemError(error)) {
         throw BlockchainError.txError(safeChainErrorMessage(error));
       } else {
         throw RelayerError.unknown("Something went wrong while broadcasting Tx");
@@ -380,6 +425,8 @@ export class PrivacyPoolRelayer {
   }
 
 }
+
+const logger = createModuleLogger(PrivacyPoolRelayer);
 
 /**
  * Registers the request's nullifier as in flight; throws if it already is.

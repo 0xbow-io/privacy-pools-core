@@ -6,5 +6,7 @@ export function createDbMock() {
     createNewRequest: vi.fn(),
     updateBroadcastedRequest: vi.fn(),
     updateFailedRequest: vi.fn(),
+    recordRelayRevert: vi.fn(),
+    countRelayReverts: vi.fn().mockResolvedValue(0),
   };
 }

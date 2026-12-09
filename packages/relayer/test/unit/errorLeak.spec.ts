@@ -122,6 +122,8 @@ class TestRelayer extends PrivacyPoolRelayer {
     createNewRequest: vi.fn(),
     updateBroadcastedRequest: vi.fn(),
     updateFailedRequest: vi.fn(),
+    recordRelayRevert: vi.fn(),
+    countRelayReverts: vi.fn().mockResolvedValue(0),
   };
   validationError: unknown = undefined;
 

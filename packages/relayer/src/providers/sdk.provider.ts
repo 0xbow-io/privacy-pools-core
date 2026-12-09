@@ -19,12 +19,20 @@ import { privateKeyToAccount } from "viem/accounts";
 import { abi as EntrypointRelayAbi, assetConfigAbi } from "../abis/entrypoint.abi.js";
 import { RelayerConfig } from "../config/index.js";
 import { web3Provider } from "./web3.provider.js";
-import { ConfigError, RelayerError, SdkError } from "../exceptions/base.exception.js";
+import { ConfigError, RelayerError, SdkError, WithdrawalValidationError } from "../exceptions/base.exception.js";
 import { WithdrawalPayload } from "../interfaces/relayer/request.js";
 import { ChainId } from "../types.js";
 import { EntrypointAssetConfig } from "../types/sdk.types.js";
 import { SdkProviderInterface } from "../types/sdk.types.js";
 import { createChainObjectFromBrandedChainId } from "../utils.js";
+
+/** Buffer over the gas estimate for the relay transaction, in percent. */
+export const RELAY_GAS_BUFFER_PCT = 120n;
+/**
+ * Upper bound on relay gas. A typical relay uses 450k–650k gas (the quote prices
+ * 650k); anything far above means an expensive recipient the fee doesn't cover.
+ */
+export const MAX_RELAY_GAS = 1_200_000n;
 
 /**
  * A Viem type that represents a WalletClient that is extended with PublicActions
@@ -133,18 +141,29 @@ export class SdkProvider implements SdkProviderInterface {
     const signer = await this.getSigner(chainId);
     const entrypointAddress = await config.entrypointAddress();
 
-    const { request } = await signer.simulateContract({
+    const call = {
       address: entrypointAddress,
       abi: [EntrypointRelayAbi],
       functionName: "relay",
       account: signer.account,
       args: [withdrawal, formattedProof, scope],
-    });
+    } as const;
 
-    const hash = await signer.writeContract({
-      ...request,
-      gas: request.gas ? request.gas * 11_000_000n / 10_000_000n : 800_000n,
-    });
+    // Simulate with the exact gas limit the transaction will carry. A recipient
+    // contract (native pools call it with all remaining gas) could otherwise
+    // pass an unbounded simulation and revert on-chain by checking gasleft(),
+    // leaving the note unspent and the relayer paying for the failed tx.
+    const estimatedGas = await signer.estimateContractGas(call);
+    const gasLimit = estimatedGas * RELAY_GAS_BUFFER_PCT / 100n;
+    if (gasLimit > MAX_RELAY_GAS) {
+      throw WithdrawalValidationError.relayGasTooHigh(
+        `Relay needs ${gasLimit} gas (estimated ${estimatedGas}), above the ${MAX_RELAY_GAS} limit`,
+      );
+    }
+
+    const { request } = await signer.simulateContract({ ...call, gas: gasLimit });
+
+    const hash = await signer.writeContract({ ...request, gas: gasLimit });
 
     const receipt = await signer.waitForTransactionReceipt({ hash });
 
