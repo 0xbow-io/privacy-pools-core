@@ -62,8 +62,10 @@ export interface ChainClient {
   estimateFeesPerGas(): Promise<{
     maxFeePerGas: bigint;
     maxPriorityFeePerGas: bigint;
+    baseFeePerGas: bigint;
   }>;
   getPendingNonce(address: Address): Promise<number>;
+  getLatestNonce(address: Address): Promise<number>;
   /** Signs locally, so the hash is known before anything is broadcast. */
   signTransaction(args: {
     to: Address;
@@ -152,14 +154,20 @@ export const viemChainClient = (
     estimateGas: ({ account: from, to, data }) =>
       pub.estimateGas({ account: from, to, data, blockTag: "pending" }),
     estimateFeesPerGas: async () => {
-      const fees = await pub.estimateFeesPerGas();
+      const [fees, block] = await Promise.all([
+        pub.estimateFeesPerGas(),
+        pub.getBlock({ blockTag: "latest" }),
+      ]);
       return {
         maxFeePerGas: fees.maxFeePerGas,
         maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+        baseFeePerGas: block.baseFeePerGas ?? 0n,
       };
     },
     getPendingNonce: (address) =>
       pub.getTransactionCount({ address, blockTag: "pending" }),
+    getLatestNonce: (address) =>
+      pub.getTransactionCount({ address, blockTag: "latest" }),
     signTransaction: (args) =>
       account.signTransaction({
         ...args,
@@ -194,6 +202,8 @@ const GAS_BUFFER_PCT = 20n;
 /** How long a sent batch is remembered, so a retried request is not sent twice. */
 const DEDUPE_TTL_MS = 30 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
+/** Unmined sends on a chain above which new ones are refused. */
+const MAX_UNMINED = 3;
 
 export class MigrationRelayer {
   readonly address: Address;
@@ -327,6 +337,21 @@ export class MigrationRelayer {
       throw new RelayRefused("network unavailable, try again", { cause: e });
     }
 
+    // If earlier sends are still unmined (a fee spike outran them), new ones
+    // would queue behind their nonces and look sent while going nowhere.
+    // Refuse until the backlog clears instead of growing it.
+    const [latestNonce, pendingNonce] = await Promise.all([
+      client.getLatestNonce(this.address),
+      client.getPendingNonce(this.address),
+    ]);
+    if (pendingNonce - latestNonce >= MAX_UNMINED) {
+      logger.warn("STUCK_TXS", {
+        chainId: chain.chainId,
+        unmined: pendingNonce - latestNonce,
+      });
+      throw new RelayRefused("relayer is busy, try again later");
+    }
+
     const fees = await client.estimateFeesPerGas();
     if (
       chain.maxFeePerGasWei !== undefined &&
@@ -336,6 +361,16 @@ export class MigrationRelayer {
         "gas price is above the configured cap, try again later",
       );
     }
+    // The estimate is baseFee * 1.2 + tip, which two full blocks in a row
+    // outrun, leaving the tx (and every send queued behind its nonce) stuck.
+    // Offer up to 2x the base fee, within the cap. Only what is used is paid.
+    let maxFeePerGas = fees.baseFeePerGas * 2n + fees.maxPriorityFeePerGas;
+    if (maxFeePerGas < fees.maxFeePerGas) maxFeePerGas = fees.maxFeePerGas;
+    if (
+      chain.maxFeePerGasWei !== undefined &&
+      maxFeePerGas > chain.maxFeePerGasWei
+    )
+      maxFeePerGas = chain.maxFeePerGasWei;
 
     // The nonce is read from the node for every send rather than counted
     // locally, so a send that failed leaves no gap. The tx is signed here, so
@@ -358,7 +393,7 @@ export class MigrationRelayer {
         data: tx.callData,
         gas: (gas * (100n + GAS_BUFFER_PCT)) / 100n,
         nonce,
-        maxFeePerGas: fees.maxFeePerGas,
+        maxFeePerGas,
         maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
       });
       const hash = keccak256(signed);

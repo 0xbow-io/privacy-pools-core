@@ -135,14 +135,17 @@ export const fakeClient = (overrides: Partial<ChainClient> = {}) => {
   const sent: TxArgs[] = [];
   const signedArgs = new Map<Hex, TxArgs>();
   const known = new Set<Hash>();
-  const state = { nonce: 0 };
+  const state = { nonce: 0, unmined: 0 };
   const client: ChainClient = {
     estimateGas: async () => 100_000n,
     estimateFeesPerGas: async () => ({
       maxFeePerGas: 2_000_000_000n,
       maxPriorityFeePerGas: 1_000_000n,
+      baseFeePerGas: 1_500_000_000n,
     }),
     getPendingNonce: async () => state.nonce,
+    /** Everything broadcast is mined at once unless a test says otherwise. */
+    getLatestNonce: async () => state.nonce - state.unmined,
     signTransaction: async (args) => {
       const signed = concat([
         numberToHex(args.nonce, { size: 32 }),

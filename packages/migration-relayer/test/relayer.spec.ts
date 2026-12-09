@@ -161,6 +161,37 @@ describe("MigrationRelayer.migrate", () => {
     expect(res.success).toEqual(["3"]);
   });
 
+  it("offers 2x the base fee so a short spike does not strand the tx, within the cap", async () => {
+    const fc = fakeClient();
+    const signed: bigint[] = [];
+    const sign = fc.client.signTransaction;
+    fc.client.signTransaction = async (args) => {
+      signed.push(args.maxFeePerGas);
+      return sign(args);
+    };
+    await new MigrationRelayer(config(), () => fc.client).migrate([good(1)]);
+    expect(signed[0]).toBe(3_001_000_000n); // 2 * 1.5 gwei + tip, above the 2 gwei estimate
+    const capped = new MigrationRelayer(
+      config({}, { maxFeePerGasWei: 2_500_000_000n }),
+      () => fc.client,
+    );
+    await capped.migrate([good(2)]);
+    expect(signed[1]).toBe(2_500_000_000n);
+  });
+
+  it("refuses to queue behind a backlog of unmined sends", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const fc = fakeClient();
+    fc.state.nonce = 5;
+    fc.state.unmined = 3; // three earlier sends stuck in a fee spike
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const res = await relayer.migrate([good(1)]);
+    expect(res.errors["1"]).toMatch(/busy/);
+    expect(fc.sent).toHaveLength(0);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("STUCK_TXS"));
+    warn.mockRestore();
+  });
+
   it("caps sends per chain per hour, so a looping caller cannot drain the key", async () => {
     let t = 1_000_000;
     const { client, sent } = fakeClient();

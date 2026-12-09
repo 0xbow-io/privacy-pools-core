@@ -72,10 +72,14 @@ own secret store, so the key is never in the repo or the image.
 }
 ```
 
-`multicallAddress` defaults to the canonical Multicall3. `maxFeePerGasGwei`
-refuses to send during a gas spike. `maxSendsPerHour` is the gas budget above.
+`multicallAddress` defaults to the canonical Multicall3. Each tx offers up to 2x
+the base fee (only what is used is paid) so a short spike does not strand it.
+`maxFeePerGasGwei` caps that offer and refuses to send when even the plain
+estimate is above it. `maxSendsPerHour` is the gas budget above.
 `minBalanceEth` logs `LOW_BALANCE` after a send once the sender drops below it,
-and an empty sender logs `OUT_OF_FUNDS`. Alert on both.
+an empty sender logs `OUT_OF_FUNDS`, and 3 or more unmined sends on a chain
+log `STUCK_TXS` and pause new sends (`relayer is busy`) until they clear. Alert
+on all three.
 
 ### Instances
 
