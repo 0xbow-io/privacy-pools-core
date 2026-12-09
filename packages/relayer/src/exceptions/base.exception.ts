@@ -7,6 +7,7 @@ export enum ErrorCode {
   INVALID_INPUT = "INVALID_INPUT",
   UNAUTHORIZED = "UNAUTHORIZED",
   RATE_LIMITED = "RATE_LIMITED",
+  ORIGIN_NOT_ALLOWED = "ORIGIN_NOT_ALLOWED",
 
   // Withdrawal data assertions
   INVALID_DATA = "INVALID_DATA",
@@ -166,6 +167,21 @@ export class AuthError extends RelayerError {
 
   public static unauthorized(): AuthError {
     return new AuthError("Missing or invalid api key", ErrorCode.UNAUTHORIZED);
+  }
+}
+
+export class ForbiddenError extends RelayerError {
+  constructor(
+    message: string,
+    code: ErrorCode = ErrorCode.ORIGIN_NOT_ALLOWED,
+    details?: Record<string, unknown>,
+  ) {
+    super(message, code, details);
+    this.name = this.constructor.name;
+  }
+
+  public static originNotAllowed(): ForbiddenError {
+    return new ForbiddenError("Origin not allowed", ErrorCode.ORIGIN_NOT_ALLOWED);
   }
 }
 

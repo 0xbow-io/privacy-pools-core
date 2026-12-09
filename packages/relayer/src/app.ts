@@ -1,6 +1,7 @@
 import bodyParser from "body-parser";
 import cors from "cors";
 import express, { Express, NextFunction, Request, Response } from "express";
+import { ForbiddenError } from "./exceptions/base.exception.js";
 import { getBuildInfo } from "./buildInfo.js";
 import { rateLimits, resolveTrustProxy } from "./middlewares/rateLimit.js";
 import { RelayerConfig } from "./config/index.js";
@@ -29,8 +30,8 @@ function corsOptions(allowedDomains: string[], corsAllowAll: boolean) {
       if (!origin || allowedDomains.indexOf(origin) !== -1) {
         callback(null, true);
       } else {
-        logger.warn('Request blocked by CORS middleware', { origin, allowedDomains });
-        callback(new Error("Not allowed by CORS"));
+        logger.warn('Request blocked by CORS middleware', { origin });
+        callback(ForbiddenError.originNotAllowed());
       }
     },
     credentials: true,
