@@ -13,7 +13,8 @@
     "packages/circuits",
     "packages/contracts",
     "packages/sdk",
-    "packages/relayer"
+    "packages/relayer",
+    "packages/migration-relayer"
   ],
   "devDependencies": {
     "@typescript-eslint/eslint-plugin": "^8.28.0",

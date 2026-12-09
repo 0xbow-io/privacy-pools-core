@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "yarn install --frozen-lockfile",
+  "buildCommand": "yarn bundle",
+  "functions": {
+    "api/**/*.ts": { "maxDuration": 60 }
+  },
+  "rewrites": [
+    { "source": "/migrate", "destination": "/api/migrate" },
+    { "source": "/migrate/status/:hash", "destination": "/api/migrate/status/:hash" },
+    { "source": "/health", "destination": "/api/health" }
+  ]
+}

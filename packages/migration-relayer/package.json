@@ -1,0 +1,37 @@
+{
+  "name": "@privacy-pool-core/migration-relayer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Relays v1 key migration batches (zero-amount withdrawals) from a funded EOA. Runs on AWS Lambda, Google Cloud Run / Cloud Functions, Vercel or plain Node.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist/*",
+    "package.json",
+    "!**/*.tsbuildinfo"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "bundle": "esbuild src/adapters/lambda.ts src/adapters/node.ts src/adapters/web.ts --bundle --platform=node --format=esm --target=node20 --outdir=bundle --out-extension:.js=.mjs --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\"",
+    "check-types": "tsc --noEmit -p ./tsconfig.json",
+    "start": "node ./bundle/node.mjs",
+    "clean": "rm -rf dist/ bundle/",
+    "format": "prettier --check \"{src,test,api}/**/*.{js,ts,json}\"",
+    "format:fix": "prettier --write \"{src,test,api}/**/*.{js,ts,json}\"",
+    "lint": "eslint \"{src,test,api}/**/*.{js,ts}\"",
+    "test": "vitest run --config vitest.config.ts",
+    "test:cov": "vitest run --config vitest.config.ts --coverage"
+  },
+  "dependencies": {
+    "viem": "^2.23.2",
+    "zod": "3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@vitest/coverage-v8": "3.0.5",
+    "esbuild": "^0.24.2",
+    "vitest": "3.0.5"
+  }
+}

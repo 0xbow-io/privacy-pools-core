@@ -1,0 +1,46 @@
+name: Migration relayer
+
+on:
+  pull_request:
+    paths:
+      - "packages/migration-relayer/**"
+      - ".github/workflows/migration-relayer.yml"
+  push:
+    branches: [main, dev]
+    paths:
+      - "packages/migration-relayer/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{github.workflow}}-${{github.ref}}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: packages/migration-relayer
+
+jobs:
+  check:
+    name: Build, lint, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          cache: "yarn"
+
+      - name: Install dependencies
+        run: yarn --frozen-lockfile --network-concurrency 1 --ignore-scripts
+
+      - run: yarn check-types
+      - run: yarn lint
+      - run: yarn build
+      - run: yarn bundle
+      - run: yarn test
