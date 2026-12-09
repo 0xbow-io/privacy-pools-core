@@ -7,12 +7,17 @@
 // this a package.json change that was never locked would be resolved fresh
 // from the registry at image build time.
 //
-// Usage: node packages/relayer/scripts/check-lockfile.mjs [repoRoot]
+// Usage: node packages/relayer/scripts/check-lockfile.mjs [--production] [repoRoot]
+//   --production  after `yarn install --production`: check dependencies only
+//                 (devDependencies aren't installed, so there is nothing to compare)
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const repoRoot = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), "../../.."));
+const args = process.argv.slice(2);
+const production = args.includes("--production");
+const rootArg = args.find((a) => !a.startsWith("--"));
+const repoRoot = resolve(rootArg ?? join(dirname(fileURLToPath(import.meta.url)), "../../.."));
 const relayerDir = join(repoRoot, "packages/relayer");
 
 /** Maps each "name@range" lockfile key to its locked version. */
@@ -41,7 +46,9 @@ function installedVersion(name) {
 
 const locked = parseLockfile(readFileSync(join(repoRoot, "yarn.lock"), "utf8"));
 const manifest = JSON.parse(readFileSync(join(relayerDir, "package.json"), "utf8"));
-const deps = { ...manifest.dependencies, ...manifest.devDependencies };
+const deps = production
+  ? { ...manifest.dependencies }
+  : { ...manifest.dependencies, ...manifest.devDependencies };
 
 const problems = [];
 for (const [name, range] of Object.entries(deps)) {
