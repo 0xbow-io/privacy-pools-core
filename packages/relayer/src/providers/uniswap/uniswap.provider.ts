@@ -50,6 +50,27 @@ function isNullAddress(a: string) {
   return getAddress(a) === ZERO_ADDRESS;
 }
 
+/** Max price movement accepted between quoting and executing the swap, in BPS. */
+export const SWAP_SLIPPAGE_BPS = 100n;
+/** The swap transaction is rejected by the router if mined later than this. */
+export const SWAP_DEADLINE_SECONDS = 300;
+
+/**
+ * Minimum WETH out for the extra-gas swap. The output pays the relayer's gas
+ * refund first and the rest goes to the recipient, so the bound covers both:
+ * the quoted output minus slippage, and never less than the refund. A swap
+ * that can't cover the refund is refused instead of sent to revert.
+ */
+export function swapMinAmountOut(expectedOut: bigint, refundAmount: bigint, slippageBps = SWAP_SLIPPAGE_BPS): bigint {
+  if (expectedOut <= refundAmount) {
+    throw RelayerError.unknown(
+      `Swap would return ${expectedOut} wei, not more than the ${refundAmount} wei gas refund; not swapping`,
+    );
+  }
+  const withSlippage = expectedOut * (10_000n - slippageBps) / 10_000n;
+  return withSlippage > refundAmount ? withSlippage : refundAmount;
+}
+
 export class UniswapProvider implements SwapProvider {
 
   static readonly ZERO_ADDRESS = ZERO_ADDRESS;
@@ -425,24 +446,25 @@ export class UniswapProvider implements SwapProvider {
     tokenIn,
     encodedPath,
     refundAmount,
-    chainId
-  }: SwapWithRefundParams & { encodedPath: `0x${string}`; }): Promise<WriteContractParameters> {
+    chainId,
+    minAmountOut: requestedMinAmountOut,
+  }: SwapWithRefundParams & { encodedPath: `0x${string}`; minAmountOut?: bigint; }): Promise<WriteContractParameters> {
 
     await this.approvePermit2forERC20(tokenIn, chainId);
     const config = new RelayerConfig().chain(chainId);
 
-    const minAmountOut = refundAmount;
+    // At least the relayer's gas refund; callers raise it to protect the
+    // recipient's share as well (see swapExactInputForWeth).
+    const minAmountOut = requestedMinAmountOut !== undefined && requestedMinAmountOut > refundAmount
+      ? requestedMinAmountOut
+      : refundAmount;
     const ROUTER_ADDRESS = getRouterAddress(chainId);
     const PERMIT2_ADDRESS = getPermit2Address(chainId);
     const pkey = await config.signerPrivateKey();
     const relayer = privateKeyToAccount(pkey);
     const client = await web3Provider.client(chainId);
 
-    const router = getContract({
-      abi: UniversalRouterABI,
-      address: ROUTER_ADDRESS,
-      client
-    });
+    const router = this.getRouter(ROUTER_ADDRESS, client);
 
     const amountToSwap = feeGross - feeBase;
 
@@ -493,7 +515,8 @@ export class UniswapProvider implements SwapProvider {
     const params = commandPairs.map(x => x[1]);
 
     try {
-      const { request: simulation } = await router.simulate.execute([commands, params], { account: relayer });
+      const deadline = BigInt(Math.floor(Date.now() / 1000) + SWAP_DEADLINE_SECONDS);
+      const { request: simulation } = await router.simulate.execute([commands, params, deadline], { account: relayer });
       const estimateGas = await client.estimateContractGas(simulation);
 
       const {
@@ -571,11 +594,33 @@ export class UniswapProvider implements SwapProvider {
     return path;
   }
 
-  async swapExactInputForWeth(params: SwapWithRefundParams): Promise<Hex> {
-    const { chainId, tokenIn } = params;
+  getRouter(address: Address, client: PublicClient) {
+    return getContract({ abi: UniversalRouterABI, address, client });
+  }
+
+  /**
+   * Picks the swap route by quoting the exact amount being swapped: the direct
+   * pool with the greatest output across fee tiers, else a multi-hop route.
+   */
+  async planSwapForWeth(chainId: ChainId, tokenIn: Address, amountIn: bigint): Promise<{ path: (Address | number)[]; expectedOut: bigint; }> {
+    const weth = getAddress(WRAPPED_NATIVE_TOKEN_ADDRESS[chainId]!.address);
+    const best = await this.findGreatestOutputForPair({ chainId, addressIn: tokenIn, addressOut: weth, amountIn })
+      .catch(() => undefined);
+    if (best) {
+      return { path: [tokenIn, best.fee, weth], expectedOut: best.result[0] };
+    }
     const path = await this.findSingleOrMultiHopPath(chainId, tokenIn);
+    const quoter = await this.getQuoter(chainId);
+    const { result } = await quoter.simulate.quoteExactInput([encodePath(path) as Hex, amountIn]);
+    return { path, expectedOut: result[0] };
+  }
+
+  async swapExactInputForWeth(params: SwapWithRefundParams): Promise<Hex> {
+    const { chainId, tokenIn, feeGross, feeBase, refundAmount } = params;
+    const { path, expectedOut } = await this.planSwapForWeth(chainId, tokenIn, feeGross - feeBase);
+    const minAmountOut = swapMinAmountOut(expectedOut, refundAmount);
     const encodedPath = encodePath(path);
-    const writeContractParams = await this.simulateSwapExactInputForWeth({ ...params, encodedPath });
+    const writeContractParams = await this.simulateSwapExactInputForWeth({ ...params, encodedPath, minAmountOut });
     const relayer = await web3Provider.signer(chainId);
     const txHash = await relayer.writeContract(writeContractParams);
     return txHash;
