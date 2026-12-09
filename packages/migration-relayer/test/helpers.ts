@@ -1,6 +1,9 @@
 import {
+  concat,
   encodeFunctionData,
   getAddress,
+  keccak256,
+  numberToHex,
   type Address,
   type Hash,
   type Hex,
@@ -122,9 +125,16 @@ export const config = (
   ...overrides,
 });
 
+type TxArgs = { to: Address; data: Hex; gas: bigint; nonce: number };
+
+/**
+ * An in-memory chain: signing is deterministic, a broadcast advances the
+ * nonce and makes the hash known, exactly like a node's mempool.
+ */
 export const fakeClient = (overrides: Partial<ChainClient> = {}) => {
-  const sent: { to: Address; data: Hex; gas: bigint; nonce: number }[] = [];
-  /** Simulated chain nonce: advances only when a send succeeds. */
+  const sent: TxArgs[] = [];
+  const signedArgs = new Map<Hex, TxArgs>();
+  const known = new Set<Hash>();
   const state = { nonce: 0 };
   const client: ChainClient = {
     estimateGas: async () => 100_000n,
@@ -133,15 +143,29 @@ export const fakeClient = (overrides: Partial<ChainClient> = {}) => {
       maxPriorityFeePerGas: 1_000_000n,
     }),
     getPendingNonce: async () => state.nonce,
-    sendTransaction: async (args) => {
-      sent.push(args);
+    signTransaction: async (args) => {
+      const signed = concat([
+        numberToHex(args.nonce, { size: 32 }),
+        numberToHex(args.gas, { size: 32 }),
+        args.data,
+      ]);
+      signedArgs.set(signed, args);
+      return signed;
+    },
+    sendRawTransaction: async (signed) => {
+      const hash = keccak256(signed);
+      if (known.has(hash)) throw new Error("already known");
+      sent.push(signedArgs.get(signed) as TxArgs);
+      known.add(hash);
       state.nonce += 1;
-      return `0x${sent.length.toString(16).padStart(64, "0")}` as Hash;
+      return hash;
     },
     getBalance: async () => 10n ** 18n,
     getReceiptStatus: async () => null,
-    isKnownTransaction: async () => false,
+    isKnownTransaction: async (hash) => known.has(hash),
     ...overrides,
   };
-  return { client, sent, state };
+  /** The default broadcast, for tests that wrap it. */
+  const broadcast = client.sendRawTransaction;
+  return { client, sent, state, known, broadcast };
 };

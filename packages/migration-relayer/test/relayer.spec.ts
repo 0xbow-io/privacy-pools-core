@@ -103,7 +103,7 @@ describe("MigrationRelayer.migrate", () => {
   it("never returns or logs the RPC URL from a send error", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { client } = fakeClient({
-      sendTransaction: async () => {
+      sendRawTransaction: async () => {
         throw new Error(
           "HTTP request failed. URL: https://opt-mainnet.example/v2/SECRETKEY",
         );
@@ -171,13 +171,12 @@ describe("MigrationRelayer.migrate", () => {
   it("reads the nonce from the chain for every send, so a failed send leaves no gap", async () => {
     let fail = true;
     const fc = fakeClient();
-    const send = fc.client.sendTransaction;
-    fc.client.sendTransaction = async (args) => {
+    fc.client.sendRawTransaction = async (signed) => {
       if (fail) {
         fail = false;
         throw new Error("insufficient funds for gas * price + value");
       }
-      return send(args);
+      return fc.broadcast(signed);
     };
     const relayer = new MigrationRelayer(config(), () => fc.client);
     const res = await relayer.migrate([good(1), good(2)]);
@@ -189,7 +188,7 @@ describe("MigrationRelayer.migrate", () => {
   it("reports an empty sender as such, not as the user's failure", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { client } = fakeClient({
-      sendTransaction: async () => {
+      sendRawTransaction: async () => {
         throw new Error("insufficient funds for gas * price + value");
       },
     });
@@ -203,14 +202,13 @@ describe("MigrationRelayer.migrate", () => {
   it("retries once with a fresh nonce when another instance took it", async () => {
     let collide = true;
     const fc = fakeClient();
-    const send = fc.client.sendTransaction;
-    fc.client.sendTransaction = async (args) => {
+    fc.client.sendRawTransaction = async (signed) => {
       if (collide) {
         collide = false;
         fc.state.nonce += 1; // the other instance's tx landed
         throw new Error("nonce too low");
       }
-      return send(args);
+      return fc.broadcast(signed);
     };
     const relayer = new MigrationRelayer(config(), () => fc.client);
     const res = await relayer.migrate([good(1)]);
@@ -218,12 +216,55 @@ describe("MigrationRelayer.migrate", () => {
     expect(fc.sent.map((s) => s.nonce)).toEqual([1]);
   });
 
+  it('treats "already known" for our own tx as sent, without a second send', async () => {
+    const fc = fakeClient();
+    fc.client.sendRawTransaction = async (signed) => {
+      await fc.broadcast(signed); // the node took it
+      throw new Error("already known"); // but the answer we got was an error
+    };
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const res = await relayer.migrate([good(1)]);
+    expect(res.success).toEqual(["1"]);
+    expect(fc.sent).toHaveLength(1);
+    expect(fc.known.has(res.tracking["1"]?.supertxHash as Hash)).toBe(true);
+  });
+
+  it("a broadcast that timed out but landed is a success, and a retry gets its hash", async () => {
+    const fc = fakeClient();
+    let first = true;
+    fc.client.sendRawTransaction = async (signed) => {
+      const h = await fc.broadcast(signed);
+      if (first) {
+        first = false;
+        throw new Error("The request took too long to respond.");
+      }
+      return h;
+    };
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const res = await relayer.migrate([good(1)]);
+    expect(res.success).toEqual(["1"]);
+    const retry = await relayer.migrate([good(1)]);
+    expect(retry.tracking["1"]).toEqual(res.tracking["1"]);
+    expect(fc.sent).toHaveLength(1);
+  });
+
+  it("a remembered hash that never reached the chain is forgotten and the batch is sent", async () => {
+    const fc = fakeClient();
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const first = await relayer.migrate([good(1)]);
+    fc.known.clear(); // dropped from the mempool
+    fc.state.nonce = 0;
+    const retry = await relayer.migrate([good(1)]);
+    expect(retry.success).toEqual(["1"]);
+    expect(fc.sent).toHaveLength(2);
+    expect(first.tracking["1"]).toEqual(retry.tracking["1"]); // same nonce, same signed tx
+  });
+
   it("serializes concurrent requests on one chain so they never share a nonce", async () => {
     const fc = fakeClient();
-    const send = fc.client.sendTransaction;
-    fc.client.sendTransaction = async (args) => {
+    fc.client.sendRawTransaction = async (signed) => {
       await new Promise((r) => setTimeout(r, 5));
-      return send(args);
+      return fc.broadcast(signed);
     };
     const relayer = new MigrationRelayer(config(), () => fc.client);
     await Promise.all([

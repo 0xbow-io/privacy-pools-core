@@ -1,7 +1,6 @@
 import {
   BaseError,
   createPublicClient,
-  createWalletClient,
   ExecutionRevertedError,
   http,
   HttpRequestError,
@@ -65,14 +64,16 @@ export interface ChainClient {
     maxPriorityFeePerGas: bigint;
   }>;
   getPendingNonce(address: Address): Promise<number>;
-  sendTransaction(args: {
+  /** Signs locally, so the hash is known before anything is broadcast. */
+  signTransaction(args: {
     to: Address;
     data: Hex;
     gas: bigint;
     nonce: number;
     maxFeePerGas: bigint;
     maxPriorityFeePerGas: bigint;
-  }): Promise<Hash>;
+  }): Promise<Hex>;
+  sendRawTransaction(signed: Hex): Promise<Hash>;
   getBalance(address: Address): Promise<bigint>;
   getReceiptStatus(hash: Hash): Promise<"success" | "reverted" | null>;
   isKnownTransaction(hash: Hash): Promise<boolean>;
@@ -147,7 +148,6 @@ export const viemChainClient = (
   // caps the invocation, so a hung RPC must fail fast, not eat the budget.
   const transport = http(chain.rpcUrl, { retryCount: 1, timeout: 8_000 });
   const pub = createPublicClient({ transport });
-  const wallet = createWalletClient({ account, transport });
   return {
     estimateGas: ({ account: from, to, data }) =>
       pub.estimateGas({ account: from, to, data, blockTag: "pending" }),
@@ -160,8 +160,14 @@ export const viemChainClient = (
     },
     getPendingNonce: (address) =>
       pub.getTransactionCount({ address, blockTag: "pending" }),
-    sendTransaction: (args) =>
-      wallet.sendTransaction({ ...args, chain: null, account }),
+    signTransaction: (args) =>
+      account.signTransaction({
+        ...args,
+        chainId: chain.chainId,
+        type: "eip1559",
+      }),
+    sendRawTransaction: (signed) =>
+      pub.sendRawTransaction({ serializedTransaction: signed }),
     getBalance: (address) => pub.getBalance({ address }),
     getReceiptStatus: async (hash) => {
       try {
@@ -278,12 +284,17 @@ export class MigrationRelayer {
     const now = this.now();
 
     // A client that timed out and retries the same batch gets the hash of the
-    // send that already happened instead of paying for a second one.
+    // send that already happened instead of paying for a second one. If that
+    // tx is nowhere on the chain (dropped, or the broadcast never arrived),
+    // forget it and send again.
     for (const [k, v] of this.recent)
       if (now - v.at > DEDUPE_TTL_MS) this.recent.delete(k);
     const key = `${tx.chainId}:${keccak256(tx.callData)}`;
     const already = this.recent.get(key);
-    if (already) return already.hash;
+    if (already) {
+      if (await landed(client, already.hash)) return already.hash;
+      this.recent.delete(key);
+    }
 
     // A zero-value withdraw can be repeated forever on the same funds (each
     // one re-creates the note), so nothing in the calldata can stop a caller
@@ -327,21 +338,44 @@ export class MigrationRelayer {
     }
 
     // The nonce is read from the node for every send rather than counted
-    // locally, so a send that failed leaves no gap. If another instance took
-    // the same nonce, read it again and retry once.
-    let hash: Hash | undefined;
-    for (let attempt = 0; hash === undefined; attempt += 1) {
-      const nonce = await client.getPendingNonce(this.address);
-      try {
-        hash = await client.sendTransaction({
+    // locally, so a send that failed leaves no gap. The tx is signed here, so
+    // its hash is known before it is broadcast: whatever the broadcast says, we
+    // can ask the chain whether this exact tx got through before calling it a
+    // failure or sending anything else.
+    window.push(now);
+    for (let attempt = 0; ; attempt += 1) {
+      if (attempt > 0) {
+        // Another instance took the nonce. Re-check the batch is still valid
+        // before paying for it again.
+        await client.estimateGas({
+          account: this.address,
           to: tx.to,
           data: tx.callData,
-          gas: (gas * (100n + GAS_BUFFER_PCT)) / 100n,
-          nonce,
-          maxFeePerGas: fees.maxFeePerGas,
-          maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
         });
+      }
+      const nonce = await client.getPendingNonce(this.address);
+      const signed = await client.signTransaction({
+        to: tx.to,
+        data: tx.callData,
+        gas: (gas * (100n + GAS_BUFFER_PCT)) / 100n,
+        nonce,
+        maxFeePerGas: fees.maxFeePerGas,
+        maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+      });
+      const hash = keccak256(signed);
+      // Remembered before broadcasting, so a client retrying after a timeout
+      // finds this hash even if the broadcast's own answer was lost.
+      this.recent.set(key, { hash, at: now });
+      try {
+        await client.sendRawTransaction(signed);
       } catch (e) {
+        // "already known", "nonce too low" after our own tx landed, or a
+        // timeout after the node took it: the send worked.
+        if (await landed(client, hash)) {
+          this.afterSend(chain, client);
+          return hash;
+        }
+        this.recent.delete(key);
         if (attempt === 0 && isNonceConflict(e)) continue;
         if (classifySimulationError(e) === "funds") {
           logger.warn("OUT_OF_FUNDS", {
@@ -355,26 +389,25 @@ export class MigrationRelayer {
         }
         throw e;
       }
+      this.afterSend(chain, client);
+      return hash;
     }
+  }
 
-    this.recent.set(key, { hash, at: now });
-    window.push(now);
-
-    if (chain.minBalanceWei !== undefined) {
-      client
-        .getBalance(this.address)
-        .then((balance) => {
-          if (balance < (chain.minBalanceWei as bigint)) {
-            logger.warn("LOW_BALANCE", {
-              chainId: chain.chainId,
-              address: this.address,
-              balance: balance.toString(),
-            });
-          }
-        })
-        .catch(() => undefined);
-    }
-    return hash;
+  private afterSend(chain: ChainConfig, client: ChainClient) {
+    if (chain.minBalanceWei === undefined) return;
+    client
+      .getBalance(this.address)
+      .then((balance) => {
+        if (balance < (chain.minBalanceWei as bigint)) {
+          logger.warn("LOW_BALANCE", {
+            chainId: chain.chainId,
+            address: this.address,
+            balance: balance.toString(),
+          });
+        }
+      })
+      .catch(() => undefined);
   }
 
   /**
@@ -408,3 +441,13 @@ export class MigrationRelayer {
     return { status: "PENDING", error: null, txHash: null };
   }
 }
+
+/** True when the chain knows this tx (pending or mined). RPC errors count as "not seen". */
+const landed = async (client: ChainClient, hash: Hash): Promise<boolean> => {
+  try {
+    if ((await client.getReceiptStatus(hash)) !== null) return true;
+    return await client.isKnownTransaction(hash);
+  } catch {
+    return false;
+  }
+};
