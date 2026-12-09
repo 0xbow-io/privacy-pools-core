@@ -19,7 +19,9 @@ import { RelayerConfig } from "../../src/config/index.js";
 import { BlockchainError } from "../../src/exceptions/base.exception.js";
 import { WithdrawalPayload } from "../../src/interfaces/relayer/request.js";
 import { createModuleLogger } from "../../src/logger/index.js";
+import { SdkProvider } from "../../src/providers/sdk.provider.js";
 import { uniswapProvider } from "../../src/providers/uniswap/uniswap.provider.js";
+import { web3Provider } from "../../src/providers/web3.provider.js";
 import { redactUrls, safeChainErrorMessage } from "../../src/redact.js";
 import { PrivacyPoolRelayer } from "../../src/services/privacyPoolRelayer.service.js";
 import { ChainId } from "../../src/types.js";
@@ -195,6 +197,47 @@ describe("quote errors never carry the RPC URL", () => {
       .catch((e) => e);
     expect(thrown).toBeInstanceOf(BlockchainError);
     expect(JSON.stringify((thrown as BlockchainError).toJSON())).not.toContain(SECRET);
+  });
+});
+
+describe("SDK read errors never carry the RPC URL", () => {
+  it("scope data: keeps a readable summary, without the URL", async () => {
+    const provider = new SdkProvider();
+    const error = await transportError();
+    vi.spyOn(provider as never, "getContractsForChain").mockResolvedValue({
+      getScopeData: vi.fn().mockRejectedValue(error),
+    } as never);
+
+    const thrown = await provider.scopeData(1n, CHAIN_ID).catch((e) => e);
+
+    const text = JSON.stringify(thrown.toJSON());
+    expect(text).toContain("Failed to read scope data");
+    expect(text).not.toContain(SECRET);
+    expect(text).not.toContain("{}");
+  });
+
+  it("scope data: an error holding bigints doesn't hide the cause", async () => {
+    const provider = new SdkProvider();
+    const odd = Object.assign(new Error("pool lookup failed"), { scope: 123n });
+    vi.spyOn(provider as never, "getContractsForChain").mockResolvedValue({
+      getScopeData: vi.fn().mockRejectedValue(odd),
+    } as never);
+
+    const thrown = await provider.scopeData(1n, CHAIN_ID).catch((e) => e);
+
+    expect(thrown).not.toBeInstanceOf(TypeError);
+    expect(JSON.stringify(thrown.toJSON())).toContain("pool lookup failed");
+  });
+
+  it("asset config", async () => {
+    const provider = new SdkProvider();
+    const error = await transportError();
+    vi.mocked(web3Provider.client).mockResolvedValue({ readContract: vi.fn().mockRejectedValue(error) } as never);
+
+    const thrown = await provider.getAssetConfig(CHAIN_ID, "0x1111111111111111111111111111111111111111").catch((e) => e);
+
+    expect(JSON.stringify(thrown.toJSON())).not.toContain(SECRET);
+    expect(thrown.message).not.toContain(SECRET);
   });
 });
 

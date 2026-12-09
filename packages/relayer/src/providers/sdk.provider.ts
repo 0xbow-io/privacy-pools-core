@@ -25,6 +25,7 @@ import { ChainId } from "../types.js";
 import { EntrypointAssetConfig } from "../types/sdk.types.js";
 import { SdkProviderInterface } from "../types/sdk.types.js";
 import { createChainObjectFromBrandedChainId } from "../utils.js";
+import { safeChainErrorMessage } from "../redact.js";
 
 /** Buffer over the gas estimate for the relay transaction, in percent. */
 export const RELAY_GAS_BUFFER_PCT = 120n;
@@ -213,7 +214,8 @@ export class SdkProvider implements SdkProviderInterface {
         args: [assetAddress],
       });
     } catch (error) {
-      throw SdkError.assetConfigError(error instanceof Error ? error : new Error(String(error)));
+      // Chain errors embed the RPC URL (and its API key) in their message.
+      throw SdkError.assetConfigError(new Error(safeChainErrorMessage(error)));
     }
 
     // An unregistered asset resolves to an all-zero config; surface it instead of
@@ -243,11 +245,13 @@ export class SdkProvider implements SdkProviderInterface {
       const data = await contracts.getScopeData(scope);
       return data;
     } catch (error) {
+      // JSON.stringify gave "{}" for Errors and threw on bigints, hiding the
+      // cause; raw messages embed the RPC URL. Keep a short, redacted summary.
+      const message = safeChainErrorMessage(error);
       if (error instanceof SDKError) {
-        throw SdkError.scopeDataError(error);
-      } else {
-        throw RelayerError.unknown(JSON.stringify(error));
+        throw SdkError.scopeDataError(new Error(message));
       }
+      throw RelayerError.unknown(`Failed to read scope data: ${message}`);
     }
   }
 }
