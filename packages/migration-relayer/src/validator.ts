@@ -1,5 +1,7 @@
 import {
   decodeAbiParameters,
+  decodeFunctionData,
+  encodeFunctionData,
   parseAbiParameters,
   sliceHex,
   type Hex,
@@ -80,6 +82,62 @@ export const validateMigrationBatch = (
     );
     if (amount !== 0n)
       throw new InvalidCalldata("withdraw() amount must be zero");
+
+    // Exactly the call the v1 site builds, byte for byte: processooor is the
+    // migration multicall, data is empty, and the bytes are the canonical
+    // encoding. Otherwise a caller could pad a call (trailing bytes, or a
+    // large `data` bound into their own proof) and spend far more gas per
+    // call than the hourly budget assumes.
+    let decoded: ReturnType<typeof decodeFunctionData<typeof WITHDRAW_ABI>>;
+    try {
+      decoded = decodeFunctionData({ abi: WITHDRAW_ABI, data: call.callData });
+    } catch {
+      throw new InvalidCalldata("could not decode withdraw() calldata");
+    }
+    const [withdrawal] = decoded.args;
+    if (
+      withdrawal.processooor.toLowerCase() !==
+      chain.multicallAddress.toLowerCase()
+    )
+      throw new InvalidCalldata("withdraw() processooor must be the multicall");
+    if (withdrawal.data !== "0x")
+      throw new InvalidCalldata("withdraw() data must be empty");
+    const canonical = encodeFunctionData({
+      abi: WITHDRAW_ABI,
+      functionName: "withdraw",
+      args: decoded.args,
+    });
+    if (canonical.toLowerCase() !== call.callData.toLowerCase())
+      throw new InvalidCalldata("withdraw() calldata is not canonical");
   }
   return calls.length;
 };
+
+const WITHDRAW_ABI = [
+  {
+    type: "function",
+    name: "withdraw",
+    stateMutability: "nonpayable",
+    outputs: [],
+    inputs: [
+      {
+        name: "_withdrawal",
+        type: "tuple",
+        components: [
+          { name: "processooor", type: "address" },
+          { name: "data", type: "bytes" },
+        ],
+      },
+      {
+        name: "_proof",
+        type: "tuple",
+        components: [
+          { name: "pA", type: "uint256[2]" },
+          { name: "pB", type: "uint256[2][2]" },
+          { name: "pC", type: "uint256[2]" },
+          { name: "pubSignals", type: "uint256[8]" },
+        ],
+      },
+    ],
+  },
+] as const;

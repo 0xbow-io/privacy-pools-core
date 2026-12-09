@@ -363,6 +363,14 @@ describe("MigrationRelayer.migrate", () => {
     expect(res.errors["1"]).toMatch(/too large for one transaction/);
   });
 
+  it("refuses a batch estimated far above what a migration costs", async () => {
+    const fc = fakeClient({ estimateGas: async () => 4_000_000n });
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const res = await relayer.migrate([good(1)]);
+    expect(res.errors["1"]).toMatch(/more gas than a migration/);
+    expect(fc.sent).toHaveLength(0);
+  });
+
   it("keeps a remembered hash when the RPC cannot be asked about it", async () => {
     const fc = fakeClient();
     const relayer = new MigrationRelayer(config(), () => fc.client);

@@ -18,7 +18,9 @@ refused with 400 and nothing is broadcast:
 - 1 to `MAX_CALLS_PER_BATCH` inner calls (default 100: the site puts every
   note a user has on a chain in one batch), every one with `allowFailure = false`
 - every inner call targets a pool in that chain's `allowedPools`
-- every inner call is `withdraw()` with withdrawn value (`pubSignals[2]`) zero
+- every inner call is `withdraw()` with withdrawn value (`pubSignals[2]`) zero, its
+  processooor is the multicall, its `data` is empty, and its bytes are the
+  canonical encoding (no padding)
 
 Then each batch is simulated with `eth_estimateGas` against the pending block.
 A revert (stale proof, already-spent note) is reported as `simulation reverted`

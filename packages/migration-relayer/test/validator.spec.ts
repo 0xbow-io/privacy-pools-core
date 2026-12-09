@@ -114,3 +114,71 @@ describe("validateMigrationBatch", () => {
     expect(() => ok(`${AGGREGATE3_SELECTOR}1234`)).toThrow("decode");
   });
 });
+
+describe("only the exact call the v1 site builds (gas padding)", () => {
+  const encode = (processooor: string, data: `0x${string}`) =>
+    encodeFunctionData({
+      abi: [
+        {
+          type: "function",
+          name: "withdraw",
+          stateMutability: "nonpayable",
+          outputs: [],
+          inputs: [
+            {
+              name: "w",
+              type: "tuple",
+              components: [
+                { name: "processooor", type: "address" },
+                { name: "data", type: "bytes" },
+              ],
+            },
+            {
+              name: "p",
+              type: "tuple",
+              components: [
+                { name: "pA", type: "uint256[2]" },
+                { name: "pB", type: "uint256[2][2]" },
+                { name: "pC", type: "uint256[2]" },
+                { name: "pubSignals", type: "uint256[8]" },
+              ],
+            },
+          ],
+        },
+      ],
+      functionName: "withdraw",
+      args: [
+        { processooor: processooor as `0x${string}`, data },
+        {
+          pA: [1n, 2n],
+          pB: [
+            [3n, 4n],
+            [5n, 6n],
+          ],
+          pC: [7n, 8n],
+          pubSignals: [1n, 2n, 0n, 4n, 5n, 6n, 7n, 8n],
+        },
+      ],
+    });
+
+  it("refuses junk appended after the ABI-encoded args", () => {
+    const padded = `${withdrawCall()}${"00".repeat(4096)}` as `0x${string}`;
+    expect(() => ok(batch([{ target: POOL, callData: padded }]))).toThrow(
+      "not canonical",
+    );
+  });
+
+  it("refuses a non-empty Withdrawal.data", () => {
+    const big = encode(MIGRATION_MULTICALL_ADDRESS, `0x${"ff".repeat(1000)}`);
+    expect(() => ok(batch([{ target: POOL, callData: big }]))).toThrow(
+      "data must be empty",
+    );
+  });
+
+  it("refuses a processooor other than the multicall", () => {
+    const other = encode(OTHER, "0x");
+    expect(() => ok(batch([{ target: POOL, callData: other }]))).toThrow(
+      "processooor",
+    );
+  });
+});

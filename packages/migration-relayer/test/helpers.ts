@@ -77,7 +77,7 @@ export const withdrawCall = (value = 0n, salt = 101n): Hex =>
     abi: withdrawAbi,
     functionName: "withdraw",
     args: [
-      { processooor: OTHER, data: "0xdeadbeef" },
+      { processooor: MIGRATION_MULTICALL_ADDRESS, data: "0x" },
       {
         pA: [1n, 2n],
         pB: [

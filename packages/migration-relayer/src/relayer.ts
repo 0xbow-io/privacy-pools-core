@@ -200,6 +200,8 @@ const DEDUPE_TTL_MS = 30 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 /** Unmined sends on a chain above which new ones are refused. */
 const MAX_UNMINED = 3;
+/** Gas one migration withdraw() may use (a real one is about 350k). */
+const MAX_GAS_PER_CALL = 800_000n;
 /** How long our own last nonce is trusted over the node's pending count. */
 const NONCE_MEMORY_MS = 60 * 1000;
 
@@ -353,6 +355,13 @@ export class MigrationRelayer {
           cause: e,
         });
       throw new RelayRefused("network unavailable, try again", { cause: e });
+    }
+
+    // Backstop for the budget, which counts calls: a migration withdraw costs
+    // a few hundred thousand gas, so a batch estimated far above that per call
+    // is doing something else and is not paid for.
+    if (gas > BigInt(calls) * MAX_GAS_PER_CALL) {
+      throw new RelayRefused("batch needs more gas than a migration should");
     }
 
     // If earlier sends are still unmined (a fee spike outran them), new ones
