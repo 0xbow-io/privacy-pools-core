@@ -1,8 +1,16 @@
 import {
+  BaseError,
   createPublicClient,
   createWalletClient,
+  ExecutionRevertedError,
   http,
-  nonceManager,
+  HttpRequestError,
+  LimitExceededRpcError,
+  RpcRequestError,
+  TimeoutError,
+  keccak256,
+  TransactionNotFoundError,
+  TransactionReceiptNotFoundError,
   type Address,
   type Hash,
   type Hex,
@@ -40,8 +48,13 @@ export interface StatusResult {
   txHash: Hash | null;
 }
 
-/** The chain operations the relayer needs. Abstracted so tests run without a node. */
+/**
+ * The chain operations the relayer needs. Abstracted so tests run without a
+ * node. Lookups return null for "not found" and throw for RPC failures, so an
+ * outage is never mistaken for a transaction that does not exist.
+ */
 export interface ChainClient {
+  /** Simulates against the pending block, so our own unmined sends count. */
   estimateGas(args: {
     account: Address;
     to: Address;
@@ -51,10 +64,12 @@ export interface ChainClient {
     maxFeePerGas: bigint;
     maxPriorityFeePerGas: bigint;
   }>;
+  getPendingNonce(address: Address): Promise<number>;
   sendTransaction(args: {
     to: Address;
     data: Hex;
     gas: bigint;
+    nonce: number;
     maxFeePerGas: bigint;
     maxPriorityFeePerGas: bigint;
   }): Promise<Hash>;
@@ -71,16 +86,71 @@ export class RequestTooLarge extends Error {
   override name = "RequestTooLarge";
 }
 
+/** A refusal whose message is safe to return to the caller. */
+export class RelayRefused extends Error {
+  override name = "RelayRefused";
+}
+
+/** Every configured RPC failed, so the status is unknown (not PENDING). */
+export class StatusUnavailable extends Error {
+  override name = "StatusUnavailable";
+}
+
+/**
+ * Why a simulation failed. viem wraps a transport failure (no answer, HTTP
+ * error, timeout) in HttpRequestError or TimeoutError, and a node's answer in
+ * an RpcRequestError. A node that answered evaluated the call, so that is a
+ * revert, except for rate limiting and our own empty balance.
+ */
+export type SimulationFailure = "revert" | "network" | "funds";
+
+export const classifySimulationError = (e: unknown): SimulationFailure => {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (/insufficient funds/i.test(msg)) return "funds";
+  if (e instanceof BaseError) {
+    const transport = e.walk(
+      (x) =>
+        x instanceof HttpRequestError ||
+        x instanceof TimeoutError ||
+        x instanceof LimitExceededRpcError ||
+        (x as { status?: number }).status === 429,
+    );
+    if (transport) return "network";
+    if (
+      e.walk(
+        (x) =>
+          x instanceof RpcRequestError || x instanceof ExecutionRevertedError,
+      )
+    )
+      return "revert";
+  }
+  return /execution reverted/i.test(msg) ? "revert" : "network";
+};
+
+/** Kept for callers that only need the yes/no answer. */
+export const isRevert = (e: unknown): boolean =>
+  classifySimulationError(e) === "revert";
+
+/** The send collided with another transaction for the same nonce. */
+const isNonceConflict = (e: unknown): boolean => {
+  const msg = e instanceof Error ? e.message : String(e);
+  return /nonce too low|already known|replacement transaction underpriced|nonce has already been used/i.test(
+    msg,
+  );
+};
+
 export const viemChainClient = (
   chain: ChainConfig,
   account: PrivateKeyAccount,
 ): ChainClient => {
-  const transport = http(chain.rpcUrl, { retryCount: 2, timeout: 15_000 });
+  // Short timeouts: a request may carry several batches and every platform
+  // caps the invocation, so a hung RPC must fail fast, not eat the budget.
+  const transport = http(chain.rpcUrl, { retryCount: 1, timeout: 8_000 });
   const pub = createPublicClient({ transport });
   const wallet = createWalletClient({ account, transport });
   return {
     estimateGas: ({ account: from, to, data }) =>
-      pub.estimateGas({ account: from, to, data }),
+      pub.estimateGas({ account: from, to, data, blockTag: "pending" }),
     estimateFeesPerGas: async () => {
       const fees = await pub.estimateFeesPerGas();
       return {
@@ -88,22 +158,26 @@ export const viemChainClient = (
         maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
       };
     },
+    getPendingNonce: (address) =>
+      pub.getTransactionCount({ address, blockTag: "pending" }),
     sendTransaction: (args) =>
       wallet.sendTransaction({ ...args, chain: null, account }),
     getBalance: (address) => pub.getBalance({ address }),
     getReceiptStatus: async (hash) => {
       try {
         return (await pub.getTransactionReceipt({ hash })).status;
-      } catch {
-        return null;
+      } catch (e) {
+        if (e instanceof TransactionReceiptNotFoundError) return null;
+        throw e;
       }
     },
     isKnownTransaction: async (hash) => {
       try {
         await pub.getTransaction({ hash });
         return true;
-      } catch {
-        return false;
+      } catch (e) {
+        if (e instanceof TransactionNotFoundError) return false;
+        throw e;
       }
     },
   };
@@ -111,10 +185,19 @@ export const viemChainClient = (
 
 /** Gas headroom over the estimate, in percent. */
 const GAS_BUFFER_PCT = 20n;
+/** How long a sent batch is remembered, so a retried request is not sent twice. */
+const DEDUPE_TTL_MS = 30 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 
 export class MigrationRelayer {
   readonly address: Address;
   private readonly clients = new Map<number, ChainClient>();
+  /** One send at a time per chain inside this instance, so nonces never interleave. */
+  private readonly locks = new Map<number, Promise<unknown>>();
+  /** chainId:keccak(calldata) -> hash of the send, for retries after a timeout. */
+  private readonly recent = new Map<string, { hash: Hash; at: number }>();
+  /** Send times per chain over the last hour, for the spend budget. */
+  private readonly sends = new Map<number, number[]>();
 
   constructor(
     private readonly config: RelayerConfig,
@@ -122,8 +205,9 @@ export class MigrationRelayer {
       chain: ChainConfig,
       account: PrivateKeyAccount,
     ) => ChainClient = viemChainClient,
+    private readonly now: () => number = Date.now,
   ) {
-    const account = privateKeyToAccount(config.privateKey, { nonceManager });
+    const account = privateKeyToAccount(config.privateKey);
     this.address = account.address;
     for (const chain of config.chains.values())
       this.clients.set(chain.chainId, clientFactory(chain, account));
@@ -132,7 +216,7 @@ export class MigrationRelayer {
   /**
    * Validates every batch first and refuses the whole request if any is
    * malformed (a caller bug, not a chain condition). Valid batches are then
-   * simulated and sent one at a time so the sender's nonces stay in order.
+   * simulated and sent one at a time.
    */
   async migrate(txs: MigrateTx[]): Promise<MigrateResult> {
     if (txs.length > this.config.maxBatchesPerRequest) {
@@ -160,7 +244,7 @@ export class MigrationRelayer {
     for (const tx of txs) {
       const txId = String(tx.txId);
       try {
-        const hash = await this.send(tx);
+        const hash = await this.withChainLock(tx.chainId, () => this.send(tx));
         result.success.push(txId);
         result.tracking[txId] = { supertxHash: hash };
         logger.info("migration sent", { chainId: tx.chainId });
@@ -178,9 +262,39 @@ export class MigrationRelayer {
     return result;
   }
 
+  private async withChainLock<T>(chainId: number, fn: () => Promise<T>) {
+    const prev = this.locks.get(chainId) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    this.locks.set(
+      chainId,
+      run.catch(() => undefined),
+    );
+    return run;
+  }
+
   private async send(tx: MigrateTx): Promise<Hash> {
     const chain = this.config.chains.get(tx.chainId) as ChainConfig;
     const client = this.clients.get(tx.chainId) as ChainClient;
+    const now = this.now();
+
+    // A client that timed out and retries the same batch gets the hash of the
+    // send that already happened instead of paying for a second one.
+    for (const [k, v] of this.recent)
+      if (now - v.at > DEDUPE_TTL_MS) this.recent.delete(k);
+    const key = `${tx.chainId}:${keccak256(tx.callData)}`;
+    const already = this.recent.get(key);
+    if (already) return already.hash;
+
+    // A zero-value withdraw can be repeated forever on the same funds (each
+    // one re-creates the note), so nothing in the calldata can stop a caller
+    // from spending our gas in a loop. The hourly budget bounds that.
+    const window = (this.sends.get(tx.chainId) ?? []).filter(
+      (t) => now - t < HOUR_MS,
+    );
+    this.sends.set(tx.chainId, window);
+    if (window.length >= chain.maxSendsPerHour) {
+      throw new RelayRefused("relayer is busy, try again later");
+    }
 
     let gas: bigint;
     try {
@@ -190,9 +304,16 @@ export class MigrationRelayer {
         data: tx.callData,
       });
     } catch (e) {
-      // A revert here means the proofs or roots are stale or the notes are
-      // already spent. Nothing is broadcast and no gas is spent.
-      throw new RelayRefused("simulation reverted", { cause: e });
+      // A revert means stale proofs or roots, or notes already spent. Anything
+      // else is the RPC, and the caller should retry, not rebuild proofs.
+      const why = classifySimulationError(e);
+      if (why === "revert")
+        throw new RelayRefused("simulation reverted", { cause: e });
+      if (why === "funds")
+        throw new RelayRefused("relayer is out of gas funds, try again later", {
+          cause: e,
+        });
+      throw new RelayRefused("network unavailable, try again", { cause: e });
     }
 
     const fees = await client.estimateFeesPerGas();
@@ -205,13 +326,39 @@ export class MigrationRelayer {
       );
     }
 
-    const hash = await client.sendTransaction({
-      to: tx.to,
-      data: tx.callData,
-      gas: (gas * (100n + GAS_BUFFER_PCT)) / 100n,
-      maxFeePerGas: fees.maxFeePerGas,
-      maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
-    });
+    // The nonce is read from the node for every send rather than counted
+    // locally, so a send that failed leaves no gap. If another instance took
+    // the same nonce, read it again and retry once.
+    let hash: Hash | undefined;
+    for (let attempt = 0; hash === undefined; attempt += 1) {
+      const nonce = await client.getPendingNonce(this.address);
+      try {
+        hash = await client.sendTransaction({
+          to: tx.to,
+          data: tx.callData,
+          gas: (gas * (100n + GAS_BUFFER_PCT)) / 100n,
+          nonce,
+          maxFeePerGas: fees.maxFeePerGas,
+          maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+        });
+      } catch (e) {
+        if (attempt === 0 && isNonceConflict(e)) continue;
+        if (classifySimulationError(e) === "funds") {
+          logger.warn("OUT_OF_FUNDS", {
+            chainId: chain.chainId,
+            address: this.address,
+          });
+          throw new RelayRefused(
+            "relayer is out of gas funds, try again later",
+            { cause: e },
+          );
+        }
+        throw e;
+      }
+    }
+
+    this.recent.set(key, { hash, at: now });
+    window.push(now);
 
     if (chain.minBalanceWei !== undefined) {
       client
@@ -236,27 +383,28 @@ export class MigrationRelayer {
    */
   async status(hash: Hash): Promise<StatusResult> {
     let seen = false;
+    let failures = 0;
     for (const client of this.clients.values()) {
-      const receipt = await client.getReceiptStatus(hash);
-      if (receipt === "success")
-        return { status: "MINED_SUCCESS", error: null, txHash: hash };
-      if (receipt === "reverted")
-        return {
-          status: "FAILED",
-          error: "transaction reverted",
-          txHash: hash,
-        };
-      if (!seen && (await client.isKnownTransaction(hash))) seen = true;
+      try {
+        const receipt = await client.getReceiptStatus(hash);
+        if (receipt === "success")
+          return { status: "MINED_SUCCESS", error: null, txHash: hash };
+        if (receipt === "reverted")
+          return {
+            status: "FAILED",
+            error: "transaction reverted",
+            txHash: hash,
+          };
+        if (!seen && (await client.isKnownTransaction(hash))) seen = true;
+      } catch (e) {
+        failures += 1;
+        logger.warn("status lookup failed", { detail: redact(e) });
+      }
     }
-    return {
-      status: seen ? "MINING" : "PENDING",
-      error: null,
-      txHash: seen ? hash : null,
-    };
+    if (seen) return { status: "MINING", error: null, txHash: hash };
+    // Not found anywhere we could ask. If some RPC did not answer, the tx may
+    // be there, so say we do not know rather than "PENDING".
+    if (failures > 0) throw new StatusUnavailable("status lookup failed");
+    return { status: "PENDING", error: null, txHash: null };
   }
-}
-
-/** A refusal whose message is safe to return to the caller. */
-export class RelayRefused extends Error {
-  override name = "RelayRefused";
 }

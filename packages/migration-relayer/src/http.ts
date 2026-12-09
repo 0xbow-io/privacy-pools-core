@@ -4,6 +4,7 @@ import { loadConfig } from "./config.js";
 import {
   MigrationRelayer,
   RequestTooLarge,
+  StatusUnavailable,
   UnsupportedChain,
 } from "./relayer.js";
 import { InvalidCalldata } from "./validator.js";
@@ -107,6 +108,8 @@ export const handle = async (
     if (e instanceof InvalidCalldata || e instanceof UnsupportedChain)
       return json(400, { error: e.message });
     if (e instanceof RequestTooLarge) return json(413, { error: e.message });
+    if (e instanceof StatusUnavailable)
+      return json(502, { error: "Status lookup failed, try again" });
     logger.error("request failed", { detail: redact(e) });
     return json(500, { error: "Internal server error" });
   }

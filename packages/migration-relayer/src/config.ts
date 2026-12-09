@@ -24,6 +24,8 @@ export interface ChainConfig {
   maxFeePerGasWei?: bigint;
   /** Log a LOW_BALANCE warning once the sender holds less than this (wei). */
   minBalanceWei?: bigint;
+  /** Most sends per rolling hour on this chain, per instance. Bounds gas spent by a caller looping zero-value withdrawals. */
+  maxSendsPerHour: number;
 }
 
 export interface RelayerConfig {
@@ -46,6 +48,7 @@ const chainSchema = z.object({
   allowedPools: z.array(addressSchema).min(1),
   maxFeePerGasGwei: z.number().positive().optional(),
   minBalanceEth: z.number().positive().optional(),
+  maxSendsPerHour: z.number().int().positive().optional(),
 });
 
 const chainsSchema = z.record(z.string().regex(/^\d+$/), chainSchema);
@@ -75,7 +78,7 @@ const positiveInt = (
  * its own secret store, so this is the one place configuration enters.
  *
  *   RELAYER_PRIVATE_KEY  sender EOA key, funded with native gas on every chain
- *   CHAIN_CONFIGS        JSON: { "<chainId>": { rpcUrl, allowedPools, multicallAddress?, maxFeePerGasGwei?, minBalanceEth? } }
+ *   CHAIN_CONFIGS        JSON: { "<chainId>": { rpcUrl, allowedPools, multicallAddress?, maxFeePerGasGwei?, minBalanceEth?, maxSendsPerHour? } }
  *   MAX_CALLS_PER_BATCH  optional, default 20
  *   MAX_BATCHES_PER_REQUEST optional, default 10
  */
@@ -118,6 +121,7 @@ export const loadConfig = (
         c.minBalanceEth === undefined
           ? undefined
           : parseEther(String(c.minBalanceEth)),
+      maxSendsPerHour: c.maxSendsPerHour ?? 30,
     });
   }
 

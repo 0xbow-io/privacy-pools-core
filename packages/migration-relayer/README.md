@@ -19,8 +19,27 @@ refused with 400 and nothing is broadcast:
 - every inner call targets a pool in that chain's `allowedPools`
 - every inner call is `withdraw()` with withdrawn value (`pubSignals[2]`) zero
 
-Then each batch is simulated with `eth_estimateGas`. A revert (stale proof,
-already-spent note) is reported as failed and costs no gas.
+Then each batch is simulated with `eth_estimateGas` against the pending block.
+A revert (stale proof, already-spent note) is reported as `simulation reverted`
+and costs no gas. An RPC that does not answer is reported as `network
+unavailable, try again` instead, so the site does not rebuild proofs for an
+outage.
+
+## Gas budget
+
+A zero-value withdraw is valid on chain any number of times: each one spends a
+nullifier and re-creates the note, so nothing in the calldata stops one note
+holder from looping migrations on our gas. Two things bound it:
+
+- `maxSendsPerHour` per chain (default 30). Over it, batches are refused with
+  `relayer is busy, try again later`.
+- Keep only a small float on the sender. Top it up when `LOW_BALANCE` fires.
+
+The budget is counted per instance, which is another reason to run one.
+
+A batch that was already sent in the last 30 minutes returns the earlier hash
+instead of being sent again, so a client that timed out and retries does not
+pay twice.
 
 ## HTTP
 
@@ -53,12 +72,19 @@ own secret store, so the key is never in the repo or the image.
 ```
 
 `multicallAddress` defaults to the canonical Multicall3. `maxFeePerGasGwei`
-refuses to send during a gas spike. `minBalanceEth` logs a `LOW_BALANCE` line
-after a send once the sender drops below it, which is the thing to alert on.
+refuses to send during a gas spike. `maxSendsPerHour` is the gas budget above.
+`minBalanceEth` logs `LOW_BALANCE` after a send once the sender drops below it,
+and an empty sender logs `OUT_OF_FUNDS`. Alert on both.
 
-Run one instance at a time. The sender's nonces are managed in process, so two
-concurrent instances can collide on a nonce (the second send fails, nothing is
-lost, the user retries).
+### One instance
+
+Run a single instance. Sends on a chain are serialized inside an instance and
+the nonce is read from the node for each send, so a failed send leaves no gap,
+and a collision with another instance is retried once with a fresh nonce. Two
+instances sending at the same moment can still race (the later send may
+replace the earlier one if gas moved more than 10%), and the gas budget is per
+instance. Lambda (`reservedConcurrency: 1`) and Cloud Run (`--max-instances 1`)
+pin this. Vercel cannot cap instances, so it is the weakest of the three here.
 
 ## Deploy
 
@@ -70,15 +96,16 @@ yarn --cwd packages/migration-relayer bundle   # bundle/{lambda,node,web}.mjs
 
 ### AWS Lambda
 
-`serverless.yml` deploys an HTTP API with reserved concurrency 1. The key is
-read from Secrets Manager at deploy time.
+`serverless.yml` deploys a Lambda Function URL (an HTTP API caps requests at
+30 s, too short for several batches) with a 120 s timeout and reserved
+concurrency 1. The key is read from Secrets Manager at deploy time.
 
 ```bash
 aws secretsmanager create-secret --name pp-migration-relayer/private-key --secret-string 0x...
 CHAIN_CONFIGS='{...}' npx serverless@3 deploy --stage prod
 ```
 
-Handler: `bundle/lambda.handler` (also works behind a Lambda Function URL).
+Handler: `bundle/lambda.handler`. It also works behind an HTTP API (payload v2) for small requests.
 
 ### Google Cloud Run
 

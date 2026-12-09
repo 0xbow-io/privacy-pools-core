@@ -1,8 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Hash } from "viem";
 import {
+  HttpRequestError,
+  RpcRequestError,
+  TimeoutError,
+  type Hash,
+} from "viem";
+import {
+  classifySimulationError,
+  isRevert,
   MigrationRelayer,
   RequestTooLarge,
+  StatusUnavailable,
   UnsupportedChain,
 } from "../src/relayer.js";
 import { InvalidCalldata } from "../src/validator.js";
@@ -20,7 +28,7 @@ const good = (txId: number) => ({
   txId,
   chainId: 10,
   to: MULTICALL3_ADDRESS,
-  callData: batch([{ target: POOL, callData: withdrawCall() }]),
+  callData: batch([{ target: POOL, callData: withdrawCall(0n, BigInt(txId)) }]),
 });
 
 describe("MigrationRelayer.migrate", () => {
@@ -122,6 +130,110 @@ describe("MigrationRelayer.migrate", () => {
     log.mockRestore();
   });
 
+  it("tells an RPC failure apart from a revert", async () => {
+    const { client, sent } = fakeClient({
+      estimateGas: async () => {
+        throw new Error("HTTP request failed. Status: 429");
+      },
+    });
+    const relayer = new MigrationRelayer(config(), () => client);
+    const res = await relayer.migrate([good(1)]);
+    expect(res.errors["1"]).toBe("network unavailable, try again");
+    expect(sent).toHaveLength(0);
+  });
+
+  it("caps sends per chain per hour, so a looping caller cannot drain the key", async () => {
+    let t = 1_000_000;
+    const { client, sent } = fakeClient();
+    const relayer = new MigrationRelayer(
+      config({}, { maxSendsPerHour: 2 }),
+      () => client,
+      () => t,
+    );
+    const res = await relayer.migrate([good(1), good(2), good(3)]);
+    expect(res.success).toEqual(["1", "2"]);
+    expect(res.errors["3"]).toMatch(/busy/);
+    expect(sent).toHaveLength(2);
+
+    t += 60 * 60 * 1000 + 1; // an hour later the budget is back
+    expect((await relayer.migrate([good(4)])).success).toEqual(["4"]);
+  });
+
+  it("returns the earlier hash when a timed-out client retries the same batch", async () => {
+    const { client, sent } = fakeClient();
+    const relayer = new MigrationRelayer(config(), () => client);
+    const first = await relayer.migrate([good(1)]);
+    const retry = await relayer.migrate([good(1)]);
+    expect(retry.tracking["1"]).toEqual(first.tracking["1"]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("reads the nonce from the chain for every send, so a failed send leaves no gap", async () => {
+    let fail = true;
+    const fc = fakeClient();
+    const send = fc.client.sendTransaction;
+    fc.client.sendTransaction = async (args) => {
+      if (fail) {
+        fail = false;
+        throw new Error("insufficient funds for gas * price + value");
+      }
+      return send(args);
+    };
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const res = await relayer.migrate([good(1), good(2)]);
+    expect(res.failed).toEqual(["1"]);
+    expect(res.success).toEqual(["2"]);
+    expect(fc.sent.map((s) => s.nonce)).toEqual([0]); // not 1
+  });
+
+  it("reports an empty sender as such, not as the user's failure", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { client } = fakeClient({
+      sendTransaction: async () => {
+        throw new Error("insufficient funds for gas * price + value");
+      },
+    });
+    const relayer = new MigrationRelayer(config(), () => client);
+    const res = await relayer.migrate([good(1)]);
+    expect(res.errors["1"]).toMatch(/out of gas funds/);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("OUT_OF_FUNDS"));
+    warn.mockRestore();
+  });
+
+  it("retries once with a fresh nonce when another instance took it", async () => {
+    let collide = true;
+    const fc = fakeClient();
+    const send = fc.client.sendTransaction;
+    fc.client.sendTransaction = async (args) => {
+      if (collide) {
+        collide = false;
+        fc.state.nonce += 1; // the other instance's tx landed
+        throw new Error("nonce too low");
+      }
+      return send(args);
+    };
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const res = await relayer.migrate([good(1)]);
+    expect(res.success).toEqual(["1"]);
+    expect(fc.sent.map((s) => s.nonce)).toEqual([1]);
+  });
+
+  it("serializes concurrent requests on one chain so they never share a nonce", async () => {
+    const fc = fakeClient();
+    const send = fc.client.sendTransaction;
+    fc.client.sendTransaction = async (args) => {
+      await new Promise((r) => setTimeout(r, 5));
+      return send(args);
+    };
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    await Promise.all([
+      relayer.migrate([good(1)]),
+      relayer.migrate([good(2)]),
+      relayer.migrate([good(3)]),
+    ]);
+    expect(fc.sent.map((s) => s.nonce)).toEqual([0, 1, 2]);
+  });
+
   it("warns when the sender runs low", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { client } = fakeClient({ getBalance: async () => 1n });
@@ -169,5 +281,57 @@ describe("MigrationRelayer.status", () => {
       error: null,
       txHash: null,
     });
+  });
+
+  it("says it does not know, rather than PENDING, when the RPC is down", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const down = new MigrationRelayer(
+      config(),
+      () =>
+        fakeClient({
+          getReceiptStatus: async () => {
+            throw new Error("HTTP request failed. Status: 503");
+          },
+        }).client,
+    );
+    await expect(down.status(hash)).rejects.toThrow(StatusUnavailable);
+    warn.mockRestore();
+  });
+});
+
+describe("classifySimulationError", () => {
+  const url = "https://rpc.invalid/key";
+  it("a node that answered with an error evaluated the call: revert", () => {
+    const nodeError = new RpcRequestError({
+      body: {},
+      url,
+      error: { code: -32003, message: "EVM error InvalidFEOpcode" },
+    });
+    expect(classifySimulationError(nodeError)).toBe("revert");
+    expect(isRevert(new Error("execution reverted: InvalidProof"))).toBe(true);
+  });
+
+  it("no answer, an HTTP error or rate limiting: network", () => {
+    expect(
+      classifySimulationError(new HttpRequestError({ url, status: 429 })),
+    ).toBe("network");
+    expect(classifySimulationError(new TimeoutError({ body: {}, url }))).toBe(
+      "network",
+    );
+    expect(
+      classifySimulationError(new Error("HTTP request failed. Status: 429")),
+    ).toBe("network");
+  });
+
+  it("our own empty balance is not the user's fault", () => {
+    const nodeError = new RpcRequestError({
+      body: {},
+      url,
+      error: {
+        code: -32000,
+        message: "insufficient funds for gas * price + value",
+      },
+    });
+    expect(classifySimulationError(nodeError)).toBe("funds");
   });
 });

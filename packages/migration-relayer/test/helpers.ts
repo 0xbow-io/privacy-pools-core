@@ -69,7 +69,7 @@ const aggregate3Abi = [
 ] as const;
 
 /** Real withdraw() calldata, encoded from the contract's ABI. pubSignals[2] is the withdrawn value. */
-export const withdrawCall = (value = 0n): Hex =>
+export const withdrawCall = (value = 0n, salt = 101n): Hex =>
   encodeFunctionData({
     abi: withdrawAbi,
     functionName: "withdraw",
@@ -82,7 +82,7 @@ export const withdrawCall = (value = 0n): Hex =>
           [5n, 6n],
         ],
         pC: [7n, 8n],
-        pubSignals: [101n, 102n, value, 104n, 105n, 106n, 107n, 108n],
+        pubSignals: [salt, 102n, value, 104n, 105n, 106n, 107n, 108n],
       },
     ],
   });
@@ -107,6 +107,7 @@ export const chain = (overrides: Partial<ChainConfig> = {}): ChainConfig => ({
   rpcUrl: "https://rpc.invalid/key-abc",
   multicallAddress: MULTICALL3_ADDRESS,
   allowedPools: [POOL],
+  maxSendsPerHour: 30,
   ...overrides,
 });
 
@@ -122,23 +123,25 @@ export const config = (
 });
 
 export const fakeClient = (overrides: Partial<ChainClient> = {}) => {
-  const sent: { to: Address; data: Hex; gas: bigint }[] = [];
-  let n = 0;
+  const sent: { to: Address; data: Hex; gas: bigint; nonce: number }[] = [];
+  /** Simulated chain nonce: advances only when a send succeeds. */
+  const state = { nonce: 0 };
   const client: ChainClient = {
     estimateGas: async () => 100_000n,
     estimateFeesPerGas: async () => ({
       maxFeePerGas: 2_000_000_000n,
       maxPriorityFeePerGas: 1_000_000n,
     }),
+    getPendingNonce: async () => state.nonce,
     sendTransaction: async (args) => {
       sent.push(args);
-      n += 1;
-      return `0x${n.toString(16).padStart(64, "0")}` as Hash;
+      state.nonce += 1;
+      return `0x${sent.length.toString(16).padStart(64, "0")}` as Hash;
     },
     getBalance: async () => 10n ** 18n,
     getReceiptStatus: async () => null,
     isKnownTransaction: async () => false,
     ...overrides,
   };
-  return { client, sent };
+  return { client, sent, state };
 };

@@ -1,6 +1,7 @@
-# AWS Lambda behind an HTTP API.
-#   yarn bundle && npx serverless@3 deploy --stage prod
-# RELAYER_PRIVATE_KEY and CHAIN_CONFIGS come from AWS Secrets Manager (see README).
+# AWS Lambda behind a Function URL (an HTTP API caps requests at 30 s, which a
+# request with several batches can exceed).
+#   yarn bundle && CHAIN_CONFIGS='{...}' npx serverless@3 deploy --stage prod
+# RELAYER_PRIVATE_KEY is read from AWS Secrets Manager at deploy time (see README).
 service: pp-migration-relayer
 frameworkVersion: "3"
 
@@ -10,7 +11,7 @@ provider:
   region: ${opt:region, 'us-east-1'}
   stage: ${opt:stage, 'prod'}
   memorySize: 256
-  timeout: 29
+  timeout: 120
   environment:
     RELAYER_PRIVATE_KEY: ${ssm:/aws/reference/secretsmanager/${self:custom.secretName}~true}
     CHAIN_CONFIGS: ${env:CHAIN_CONFIGS}
@@ -26,9 +27,7 @@ package:
 functions:
   relay:
     handler: bundle/lambda.handler
-    # One instance at a time keeps the sender's nonces in order.
+    # One instance at a time keeps the sender's nonces in order and makes the
+    # hourly send budget global.
     reservedConcurrency: 1
-    events:
-      - httpApi: { method: POST, path: /migrate }
-      - httpApi: { method: GET, path: /migrate/status/{hash} }
-      - httpApi: { method: GET, path: /health }
+    url: true
