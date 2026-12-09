@@ -1,6 +1,6 @@
 import bodyParser from "body-parser";
 import cors from "cors";
-import express, { Express, NextFunction, Request, Response } from "express";
+import express, { Express, Request, Response } from "express";
 import { ForbiddenError } from "./exceptions/base.exception.js";
 import { getBuildInfo } from "./buildInfo.js";
 import { rateLimits, resolveTrustProxy } from "./middlewares/rateLimit.js";
@@ -58,9 +58,10 @@ export async function createApp(): Promise<Express> {
   app.use(cors(corsOptions(allowed_domains, cors_allow_all)));
 
   // ping route
-  app.use("/ping", (req: Request, res: Response, next: NextFunction) => {
+  // Health check. Answers and stops: passing on to the 404 handler after
+  // responding raised ERR_HTTP_HEADERS_SENT on every check.
+  app.get("/ping", (_req: Request, res: Response) => {
     res.send("pong");
-    next();
   });
 
   // build provenance: which commit this deployment runs

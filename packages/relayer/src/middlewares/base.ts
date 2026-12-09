@@ -81,15 +81,16 @@ export function errorHandlerMiddleware(
  *
  * @param {Request} _req - Express request object (unused).
  * @param {Response} res - Express response object.
- * @param {NextFunction} next - Express next function.
+ * @param {NextFunction} _next - Express next function (unused: the chain ends here).
  */
 export function notFoundMiddleware(
   _req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ) {
-  if (!res.writableFinished) {
-    res.status(404).json({ error: "Route not found" });
-  }
-  next();
+  // Handlers that call next() after responding end up here. headersSent is
+  // set as soon as a response starts; writableFinished only once it has been
+  // flushed, so checking that sent a second response (ERR_HTTP_HEADERS_SENT).
+  if (res.headersSent) return;
+  res.status(404).json({ error: "Route not found" });
 }

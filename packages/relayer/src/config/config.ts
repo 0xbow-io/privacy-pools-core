@@ -1,4 +1,5 @@
-import { access, readFile, writeFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
+import { writeFileAtomic } from "../atomicWrite.js";
 import { resolve } from "node:path";
 
 import { ConfigError } from "../exceptions/base.exception.js";
@@ -351,7 +352,7 @@ export class RelayerConfig {
    * @returns {Promise<void>}
    */
   private async writeConfig(config: RawConfig): Promise<void> {
-    await writeFile(resolve(this.configPathString), this.checkConfigVariables(config));
+    await writeFileAtomic(resolve(this.configPathString), this.checkConfigVariables(config));
     logger.info('writeConfig completed for path:', this.configPathString);
   }
 
@@ -370,7 +371,7 @@ export class RelayerConfig {
     const timestamp = Number(new Date());
     const fullBackupFileName = `${timestamp}-${backupFileName}.json`;
     const backupPath = resolve(this.configBackupPath, fullBackupFileName);
-    await writeFile(backupPath, this.checkConfigVariables(config));
+    await writeFileAtomic(backupPath, this.checkConfigVariables(config));
     logger.info(`Config backup saved to: ${backupPath}`);
   }
 
