@@ -15,7 +15,7 @@ export function createSdkProviderMock(overrides?: {
       };
     }),
     broadcastWithdrawal: vi.fn().mockImplementation(async () => {
-      return { hash: "0xTx" };
+      return { hash: "0xTx", receipt: { status: "success", transactionHash: "0xTx", logs: [] } };
     }),
     calculateContext: SdkProvider.prototype.calculateContext,
     verifyWithdrawal: vi.fn().mockResolvedValue(true),

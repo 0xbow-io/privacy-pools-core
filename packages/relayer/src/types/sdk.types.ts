@@ -3,6 +3,7 @@ import {
   Withdrawal,
   WithdrawalProof,
 } from "@0xbow/privacy-pools-core-sdk";
+import type { TransactionReceipt } from "viem";
 import { WithdrawalPayload } from "../interfaces/relayer/request.js";
 
 /** The Entrypoint's on-chain configuration for an asset (`Entrypoint.assetConfig`). */
@@ -18,7 +19,7 @@ export interface SdkProviderInterface {
   broadcastWithdrawal(
     withdrawalPayload: WithdrawalPayload,
     chainId: number,
-  ): Promise<{ hash: string }>;
+  ): Promise<{ hash: string; receipt: TransactionReceipt }>;
   calculateContext(withdrawal: Withdrawal, scope: bigint): string;
   scopeData(
     scope: bigint,

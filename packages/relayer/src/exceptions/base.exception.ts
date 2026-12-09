@@ -16,6 +16,7 @@ export enum ErrorCode {
   FEE_TOO_HIGH = "FEE_TOO_HIGH",
   CONTEXT_MISMATCH = "CONTEXT_MISMATCH",
   RELAYER_COMMITMENT_REJECTED = "RELAYER_COMMITMENT_REJECTED",
+  REQUEST_IN_FLIGHT = "REQUEST_IN_FLIGHT",
   INSUFFICIENT_WITHDRAWN_VALUE = "INSUFFICIENT_WITHDRAWN_VALUE",
   MISMATCHING_WITHDRAWN_VALUE = "MISMATCHING_WITHDRAWN_VALUE",
   ASSET_NOT_SUPPORTED = "ASSET_NOT_SUPPORTED",
@@ -32,6 +33,8 @@ export enum ErrorCode {
   // Contract errors
   CONTRACT_ERROR = "CONTRACT_ERROR",
   TRANSACTION_ERROR = "TRANSACTION_ERROR",
+  TRANSACTION_REVERTED = "TRANSACTION_REVERTED",
+  RELAY_FEE_NOT_RECEIVED = "RELAY_FEE_NOT_RECEIVED",
 
   // SDK error. Wrapper for sdk's native errors
   SDK_ERROR = "SDK_ERROR",
@@ -232,6 +235,14 @@ export class WithdrawalValidationError extends RelayerError {
     );
   }
 
+  public static requestInFlight(details: string) {
+    return new WithdrawalValidationError(
+      "A relay for this note is already being processed",
+      ErrorCode.REQUEST_IN_FLIGHT,
+      details,
+    );
+  }
+
   public static feeMismatch(details: string) {
     return new WithdrawalValidationError(
       "Fee does not match relayer fee",
@@ -310,6 +321,18 @@ export class BlockchainError extends RelayerError {
   public static txError(
     details?: Record<string, unknown> | string) {
     return new BlockchainError("Transaction failed", ErrorCode.TRANSACTION_ERROR, details);
+  }
+
+  /** The transaction was mined but reverted on-chain. */
+  public static txReverted(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError("Transaction reverted", ErrorCode.TRANSACTION_REVERTED, details);
+  }
+
+  /** The relay receipt does not show the relay fee reaching the fee recipient. */
+  public static relayFeeNotReceived(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError("Relay fee was not received", ErrorCode.RELAY_FEE_NOT_RECEIVED, details);
   }
 
 }
