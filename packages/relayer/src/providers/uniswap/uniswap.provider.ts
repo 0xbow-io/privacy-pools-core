@@ -120,7 +120,7 @@ export class UniswapProvider implements SwapProvider {
         }
 
         try {
-          return this.quoteMultiHop({
+          return await this.quoteMultiHop({
             chainId,
             amountIn,
             path: [addressIn, intermediateToken, wethAddress]

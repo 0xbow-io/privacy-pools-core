@@ -92,25 +92,33 @@ export async function relayRequestHandler(
 
     const response = new RequestMarshall(requestResponse);
 
-    const { recipient, relayFeeBPS } = decodeWithdrawalData(withdrawalPayload.withdrawal.data);
-    const feeCommitment = withdrawalPayload.feeCommitment!;
-    const [assetConfig, _] = await chain.assetConfig(feeCommitment.asset);
+    // The relay has already been sent at this point: bookkeeping below must
+    // never turn it into an error response. feeCommitment is optional.
+    try {
+      const { recipient, relayFeeBPS } = decodeWithdrawalData(withdrawalPayload.withdrawal.data);
+      const feeCommitment = withdrawalPayload.feeCommitment;
 
-    const logPayload = {
-      chain_id: chainId,
-      fee_commitment: feeCommitment,
-      gas_price: currentGasPrice,
-      recieving_address: recipient,
-      tx_reciept: response
-    };
+      const logPayload = {
+        chain_id: chainId,
+        fee_commitment: feeCommitment,
+        gas_price: currentGasPrice,
+        recieving_address: recipient,
+        tx_reciept: response
+      };
 
-    logger.info("Request generated", logPayload);
+      logger.info("Request generated", logPayload);
 
-    if (relayFeeBPS >= assetConfig!.fee_bps * 2n) {
-      logger.warn(
-        "Generated quote might be too high for requested amount",
-        logPayload
-      );
+      if (feeCommitment) {
+        const [assetConfig] = await chain.assetConfig(feeCommitment.asset);
+        if (assetConfig && relayFeeBPS >= assetConfig.fee_bps * 2n) {
+          logger.warn(
+            "Generated quote might be too high for requested amount",
+            logPayload
+          );
+        }
+      }
+    } catch (error) {
+      logger.warn("Post-relay bookkeeping failed", { chain_id: chainId, error });
     }
 
     res

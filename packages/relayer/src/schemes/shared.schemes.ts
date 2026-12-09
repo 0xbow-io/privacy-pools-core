@@ -12,6 +12,11 @@ export const zNonNegativeBigInt = z
   .or(z.number())
   .pipe(z.coerce.bigint().nonnegative());
 
+export const zPositiveBigInt = z
+  .string()
+  .or(z.number())
+  .pipe(z.coerce.bigint().positive());
+
 // Address validation schema
 export const zAddress = z
   .string()

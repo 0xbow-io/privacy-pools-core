@@ -1,5 +1,6 @@
 import { Address } from "viem";
 import { quoteProvider, web3Provider } from "../providers/index.js";
+import { QuoterError } from "../exceptions/base.exception.js";
 import { ChainId } from "../types.js";
 
 interface QuoteFeeBPSParams {
@@ -39,6 +40,13 @@ export class QuoteService {
   }
 
   async netFeeBPSNative(baseFee: bigint, balance: bigint, nativeQuote: { num: bigint, den: bigint; }, gasPrice: bigint, extraGasUnits: bigint): Promise<bigint> {
+    // A zero amount, or a token amount worth 0 native units (e.g. 1 unit of USDC is
+    // entirely eaten by the Uniswap pool fee), cannot cover any gas cost.
+    if (balance <= 0n || nativeQuote.num <= 0n || nativeQuote.den <= 0n) {
+      throw QuoterError.amountTooLow(
+        `Amount ${balance} is too small to quote: it is worth ${nativeQuote.num} native units`,
+      );
+    }
     const totalGasUnits = this.relayTxCost + extraGasUnits;
     const nativeCosts = (1n * gasPrice * totalGasUnits);
     return baseFee + nativeQuote.den * 10_000n * nativeCosts / balance / nativeQuote.num;

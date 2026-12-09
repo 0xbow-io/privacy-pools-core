@@ -97,4 +97,30 @@ describe("relayRequestHandler", () => {
     expect(error.code).toEqual(ErrorCode.MAX_GAS_PRICE);
   });
 
+  // The relay is already on-chain when the handler logs it: a missing or
+  // unknown fee commitment must not turn a successful withdrawal into an error.
+  it("returns 200 for a relayed request without a fee commitment", async () => {
+    const { feeCommitment: _omit, ...withoutCommitment } = withdrawalPayload;
+    const req = { body: { ...withoutCommitment } };
+    vi.spyOn(web3Provider, "getGasPrice").mockResolvedValue(2000000000n);
+    vi.spyOn(privacyPoolRelayer, "handleRequest").mockResolvedValue(undefined);
+    await relayRequestHandler(req, resMock, nextMock);
+    expect(nextMock.mock.calls[0][0]).toEqual(undefined);
+    expect(resMock.status.mock.calls[0][0]).toEqual(200);
+  });
+
+  it("returns 200 when post-relay bookkeeping fails (asset not in config)", async () => {
+    const req = {
+      body: {
+        ...withdrawalPayload,
+        feeCommitment: { ...withdrawalPayload.feeCommitment, asset: "0x9999999999999999999999999999999999999999" },
+      },
+    };
+    vi.spyOn(web3Provider, "getGasPrice").mockResolvedValue(2000000000n);
+    vi.spyOn(privacyPoolRelayer, "handleRequest").mockResolvedValue(undefined);
+    await relayRequestHandler(req, resMock, nextMock);
+    expect(nextMock.mock.calls[0][0]).toEqual(undefined);
+    expect(resMock.status.mock.calls[0][0]).toEqual(200);
+  });
+
 });
