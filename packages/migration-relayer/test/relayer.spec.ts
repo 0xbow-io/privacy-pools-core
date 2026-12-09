@@ -353,6 +353,16 @@ describe("MigrationRelayer.migrate", () => {
     expect(fc.sent).toHaveLength(1);
   });
 
+  it("a batch the node refuses for size is reported as such, not as a network blip", async () => {
+    const fc = fakeClient();
+    fc.client.sendRawTransaction = async () => {
+      throw new Error("exceeds block gas limit");
+    };
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    const res = await relayer.migrate([good(1)]);
+    expect(res.errors["1"]).toMatch(/too large for one transaction/);
+  });
+
   it("keeps a remembered hash when the RPC cannot be asked about it", async () => {
     const fc = fakeClient();
     const relayer = new MigrationRelayer(config(), () => fc.client);

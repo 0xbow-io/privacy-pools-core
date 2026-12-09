@@ -451,12 +451,20 @@ export class MigrationRelayer {
         // No answer from the RPC: the node may have taken the tx and just not
         // shown it yet (a load-balanced RPC can ask a different backend).
         // Keep the hash, so a retry checks it again before sending anything.
-        if (classifySimulationError(e) === "network") {
+        if (isTransportError(e)) {
           throw new RelayRefused("network unavailable, try again", {
             cause: e,
           });
         }
         this.recent.delete(key);
+        // The node answered and refused the tx itself. A batch too big for a
+        // block never succeeds on retry, so say so instead of "try again".
+        if (GAS_LIMIT_TEXT.test(e instanceof Error ? e.message : String(e))) {
+          throw new RelayRefused(
+            "batch is too large for one transaction, migrate fewer notes at once",
+            { cause: e },
+          );
+        }
         if (classifySimulationError(e) === "funds") {
           logger.warn("OUT_OF_FUNDS", {
             chainId: chain.chainId,
@@ -565,4 +573,24 @@ const reasonFor = (e: unknown): string => {
     default:
       return "network unavailable, try again";
   }
+};
+
+const GAS_LIMIT_TEXT =
+  /exceeds block gas limit|intrinsic gas too low|gas limit reached|gas required exceeds/i;
+
+/** No answer at all (HTTP error, timeout, rate limit), as opposed to the node refusing the tx. */
+const isTransportError = (e: unknown): boolean => {
+  if (e instanceof BaseError) {
+    return !!e.walk(
+      (x) =>
+        x instanceof HttpRequestError ||
+        x instanceof TimeoutError ||
+        x instanceof LimitExceededRpcError ||
+        (x as { status?: number }).status === 429,
+    );
+  }
+  const msg = e instanceof Error ? e.message : String(e);
+  return /HTTP request failed|took too long|timed? ?out|ECONN|fetch failed|socket hang up/i.test(
+    msg,
+  );
 };
