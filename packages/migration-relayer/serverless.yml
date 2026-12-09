@@ -1,0 +1,36 @@
+# AWS Lambda behind a Function URL (an HTTP API caps requests at 30 s, which a
+# request with several batches can exceed).
+#   yarn bundle && CHAIN_CONFIGS='{...}' npx serverless@3 deploy --stage prod
+# RELAYER_PRIVATE_KEY is read from AWS Secrets Manager at deploy time (see README).
+service: pp-migration-relayer
+frameworkVersion: "3"
+
+provider:
+  name: aws
+  runtime: nodejs22.x
+  region: ${opt:region, 'us-east-1'}
+  stage: ${opt:stage, 'prod'}
+  memorySize: 256
+  timeout: 120
+  environment:
+    RELAYER_PRIVATE_KEY: ${ssm:/aws/reference/secretsmanager/${self:custom.secretName}~true}
+    CHAIN_CONFIGS: ${env:CHAIN_CONFIGS}
+
+custom:
+  secretName: ${env:RELAYER_KEY_SECRET_NAME, 'pp-migration-relayer/private-key'}
+
+package:
+  patterns:
+    - "!**"
+    - bundle/lambda.mjs
+
+functions:
+  relay:
+    handler: bundle/lambda.handler
+    # One copy at a time, so the in-memory hourly budget (maxCallsPerHour) is
+    # the real total, not a per-copy allowance that grows with scale-out.
+    # Requests that arrive while it is busy get a 429. The v1 site already
+    # retries status polls on error, and a refused migration is retried by
+    # the user, which is cheaper than an unbounded gas budget.
+    reservedConcurrency: 1
+    url: true
