@@ -15,7 +15,9 @@ const logFormat = winston.format.combine(
   })
 );
 
-const logLevel = process.env.LOG_LEVEL || 'debug';
+// Debug logs carry request data (amounts, addresses, quotes); keep them off
+// unless explicitly asked for.
+const logLevel = process.env.LOG_LEVEL || 'info';
 
 const logger = winston.createLogger({
   level: logLevel,

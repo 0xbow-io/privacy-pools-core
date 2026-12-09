@@ -38,7 +38,15 @@ export function errorHandlerMiddleware(
   res: Response,
   next: NextFunction,
 ) {
-  logger.error(err)
+  if (err instanceof RateLimitError) {
+    // Already logged once per client and window by the limiter.
+  } else if (err instanceof RelayerError) {
+    // Client errors: their details echo the request (validation issues,
+    // nullifiers, amounts), so log the code and message only.
+    logger.warn("Request failed", { name: err.name, code: err.code, message: err.message });
+  } else {
+    logger.error(err);
+  }
   if (err instanceof RelayerError) {
     
     const { message, code, details } = err;

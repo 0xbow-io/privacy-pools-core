@@ -137,8 +137,7 @@ export class PrivacyPoolRelayer {
             : safeChainErrorMessage(error);
           logger.error("Extra-gas swap failed after a successful relay", {
             requestId,
-            txHash: response.hash,
-            error: swapError,
+            error_code: error instanceof RelayerError ? error.code : ErrorCode.UNKNOWN,
           });
         }
       }
@@ -161,7 +160,10 @@ export class PrivacyPoolRelayer {
       if (stored) {
         await this.db.updateFailedRequest(requestId, errorMessage);
       } else {
-        logger.info("Relay request rejected before storage", { error: errorMessage });
+        // Code only: messages and details can carry request data (nullifier, amounts).
+        logger.info("Relay request rejected before storage", {
+          error_code: error instanceof RelayerError ? error.code : ErrorCode.UNKNOWN,
+        });
       }
       return {
         success: false,

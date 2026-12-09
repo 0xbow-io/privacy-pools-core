@@ -103,7 +103,7 @@ export class QuoteProvider {
     const minAdjustedAmount = 20000n; // Minimum for 6-decimal USDC (0.02 USDC)
     if (adjustedAmount < minAdjustedAmount) {
       const errorMsg = `Amount too small for CoW Protocol quote: ${adjustedAmount.toString()} USDC units. Minimum required: ${minAdjustedAmount.toString()} USDC units (0.02 USDC)`;
-      logger.error(errorMsg, { adjustedAmount, amountIn, addressIn });
+      logger.warn("Amount too small for CoW Protocol quote", { asset: addressIn });
       throw QuoterError.amountTooLow(errorMsg);
     }
 

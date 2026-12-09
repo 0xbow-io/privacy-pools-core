@@ -68,7 +68,7 @@ export async function relayQuoteHandler(
         extraGas,
       });
     } catch (e) {
-      logger.error('Quote service error', { error: e, chainId, asset, amountIn: amountIn.toString() });
+      logger.error('Quote service error', { error: e, chainId, asset });
       return next(e);
     }
 
@@ -109,10 +109,8 @@ export async function relayQuoteHandler(
       logger.warn("Quoted fee exceeds pool's max relay fee", {
         chain_id: chainId,
         asset,
-        amount_in: amountIn.toString(),
         fee_bps: feeBPS.toString(),
         max_relay_fee_bps: maxRelayFeeBPS.toString(),
-        suggested_min_amount: suggestedMinAmount?.toString(),
       });
       return next(
         QuoterError.feeExceedsPoolMax({
@@ -187,26 +185,19 @@ export async function relayQuoteHandler(
       });
     }
 
+    // No amounts or quote details at info: they identify the later withdrawal.
     const logPayload = {
-      quote_request: {
-        chain_id: chainId,
-        asset,
-        gas_price: gasPrice,
-        value_in: amountIn,
-        value_out: quote.out!,
-        detail,
-        fee_bps: feeBPS,
-        base_fee_bps: assetConfig.fee_bps
-      },
+      chain_id: chainId,
+      asset,
+      extra_gas: extraGas,
+      fee_bps: feeBPS,
+      base_fee_bps: assetConfig.fee_bps,
     };
 
     logger.info("Quote generated", logPayload);
 
     if (feeBPS >= assetConfig.fee_bps * 2n) {
-      logger.warn(
-        "Generated quote might be too high for requested amount",
-        logPayload
-      );
+      logger.warn("Quoted fee is at least twice the base fee", logPayload);
     }
 
     res.status(200).json(res.locals.marshalResponse(quoteResponse));

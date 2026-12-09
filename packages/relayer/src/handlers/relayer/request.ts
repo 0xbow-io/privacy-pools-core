@@ -95,15 +95,17 @@ export async function relayRequestHandler(
     // The relay has already been sent at this point: bookkeeping below must
     // never turn it into an error response. feeCommitment is optional.
     try {
-      const { recipient, relayFeeBPS } = decodeWithdrawalData(withdrawalPayload.withdrawal.data);
+      const { relayFeeBPS } = decodeWithdrawalData(withdrawalPayload.withdrawal.data);
       const feeCommitment = withdrawalPayload.feeCommitment;
 
+      // No recipient, amounts, fee commitment or tx hash: with the request
+      // log's IP and time they would link a user to their withdrawal. The
+      // request id leads to the stored record when an operator needs it.
       const logPayload = {
         chain_id: chainId,
-        fee_commitment: feeCommitment,
-        gas_price: currentGasPrice,
-        recieving_address: recipient,
-        tx_reciept: response
+        request_id: requestResponse.requestId,
+        success: requestResponse.success,
+        relay_fee_bps: relayFeeBPS,
       };
 
       logger.info("Request generated", logPayload);
@@ -111,10 +113,7 @@ export async function relayRequestHandler(
       if (feeCommitment) {
         const [assetConfig] = await chain.assetConfig(feeCommitment.asset);
         if (assetConfig && relayFeeBPS >= assetConfig.fee_bps * 2n) {
-          logger.warn(
-            "Generated quote might be too high for requested amount",
-            logPayload
-          );
+          logger.warn("Relay fee is at least twice the base fee", logPayload);
         }
       }
     } catch (error) {
