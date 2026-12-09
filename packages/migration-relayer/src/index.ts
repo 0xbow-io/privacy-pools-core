@@ -1,6 +1,6 @@
 export {
   loadConfig,
-  MULTICALL3_ADDRESS,
+  MIGRATION_MULTICALL_ADDRESS,
   type ChainConfig,
   type RelayerConfig,
 } from "./config.js";

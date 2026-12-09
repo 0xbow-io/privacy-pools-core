@@ -15,7 +15,8 @@ A batch is sent only if all of these hold, otherwise the whole request is
 refused with 400 and nothing is broadcast:
 
 - `to` is Multicall3 and the calldata is `aggregate3`
-- 1 to `MAX_CALLS_PER_BATCH` inner calls, every one with `allowFailure = false`
+- 1 to `MAX_CALLS_PER_BATCH` inner calls (default 100: the site puts every
+  note a user has on a chain in one batch), every one with `allowFailure = false`
 - every inner call targets a pool in that chain's `allowedPools`
 - every inner call is `withdraw()` with withdrawn value (`pubSignals[2]`) zero
 
@@ -31,7 +32,7 @@ A zero-value withdraw is valid on chain any number of times: each one spends a
 nullifier and re-creates the note, so nothing in the calldata stops one note
 holder from looping migrations on our gas. Two things bound it:
 
-- `maxCallsPerHour` per chain (default 100). It counts withdraw() calls, not
+- `maxCallsPerHour` per chain (default 300). It counts withdraw() calls, not
   transactions, since a batch carries up to 20 and gas scales with them. Over
   it, batches are refused with
   `relayer is busy, try again later`.
@@ -69,7 +70,7 @@ own secret store, so the key is never in the repo or the image.
 | --- | --- |
 | `RELAYER_PRIVATE_KEY` | sender EOA key. Fund it with native gas on every configured chain. |
 | `CHAIN_CONFIGS` | JSON, see below |
-| `MAX_CALLS_PER_BATCH` | optional, default 20 |
+| `MAX_CALLS_PER_BATCH` | optional, default 100 |
 | `MAX_BATCHES_PER_REQUEST` | optional, default 10 |
 
 ```json
@@ -79,7 +80,9 @@ own secret store, so the key is never in the repo or the image.
 }
 ```
 
-`multicallAddress` defaults to the canonical Multicall3. Each tx offers up to 2x
+`multicallAddress` defaults to the Multicall3 copy the v1 site sends to
+(`0x35C06897600d29587515C526e523984e176Bf747`, payable fallback, same address
+on Ethereum, OP, Arbitrum and BSC). Each tx offers up to 2x
 the base fee (only what is used is paid) so a short spike does not strand it.
 `maxFeePerGasGwei` caps that offer and refuses to send when even the plain
 estimate is above it. `maxCallsPerHour` is the gas budget above.

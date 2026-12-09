@@ -4,7 +4,7 @@ import { handle, MAX_BODY_BYTES } from "../src/http.js";
 import { handler as lambdaHandler } from "../src/adapters/lambda.js";
 import { fetchHandler } from "../src/adapters/web.js";
 import { MigrationRelayer } from "../src/relayer.js";
-import { loadConfig, MULTICALL3_ADDRESS } from "../src/config.js";
+import { loadConfig, MIGRATION_MULTICALL_ADDRESS } from "../src/config.js";
 import {
   batch,
   config,
@@ -19,7 +19,7 @@ const body = JSON.stringify([
   {
     txId: 1,
     chainId: 10,
-    to: MULTICALL3_ADDRESS,
+    to: MIGRATION_MULTICALL_ADDRESS,
     callData: batch([{ target: POOL, callData: withdrawCall() }]),
   },
 ]);
@@ -52,7 +52,12 @@ describe("handle", () => {
         .status,
     ).toBe(400);
     const bad = JSON.stringify([
-      { txId: 1, chainId: 10, to: MULTICALL3_ADDRESS, callData: "0x1234" },
+      {
+        txId: 1,
+        chainId: 10,
+        to: MIGRATION_MULTICALL_ADDRESS,
+        callData: "0x1234",
+      },
     ]);
     expect(
       (await handle({ method: "POST", path: "/migrate", body: bad }, relayer))
@@ -194,11 +199,11 @@ describe("loadConfig", () => {
       }),
     });
     const op = c.chains.get(10);
-    expect(op?.multicallAddress).toBe(MULTICALL3_ADDRESS);
+    expect(op?.multicallAddress).toBe(MIGRATION_MULTICALL_ADDRESS);
     expect(op?.allowedPools).toEqual([POOL]);
     expect(op?.maxFeePerGasWei).toBe(1_500_000_000n);
     expect(op?.minBalanceWei).toBe(10_000_000_000_000_000n);
-    expect(c.maxCallsPerBatch).toBe(20);
+    expect(c.maxCallsPerBatch).toBe(100);
   });
 
   it("rejects a missing key, bad JSON and an empty pool list without echoing the key", () => {

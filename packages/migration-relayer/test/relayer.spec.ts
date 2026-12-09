@@ -14,7 +14,8 @@ import {
   UnsupportedChain,
 } from "../src/relayer.js";
 import { InvalidCalldata } from "../src/validator.js";
-import { MULTICALL3_ADDRESS } from "../src/config.js";
+import { loadConfig } from "../src/config.js";
+import { MIGRATION_MULTICALL_ADDRESS } from "../src/config.js";
 import {
   batch,
   config,
@@ -27,7 +28,7 @@ import {
 const good = (txId: number) => ({
   txId,
   chainId: 10,
-  to: MULTICALL3_ADDRESS,
+  to: MIGRATION_MULTICALL_ADDRESS,
   callData: batch([{ target: POOL, callData: withdrawCall(0n, BigInt(txId)) }]),
 });
 
@@ -182,9 +183,10 @@ describe("MigrationRelayer.migrate", () => {
   it("counts withdraw calls, not transactions, against the budget", async () => {
     const fc = fakeClient();
     const relayer = new MigrationRelayer(
-      config({}, { maxCallsPerHour: 2 }),
+      config({}, { maxCallsPerHour: 3 }),
       () => fc.client,
     );
+    expect((await relayer.migrate([good(9)])).success).toEqual(["9"]); // 1 of 3 used
     const three = {
       ...good(1),
       callData: batch(
@@ -194,9 +196,9 @@ describe("MigrationRelayer.migrate", () => {
         })),
       ),
     };
-    const res = await relayer.migrate([three]);
+    const res = await relayer.migrate([three]); // 1 + 3 > 3
     expect(res.errors["1"]).toMatch(/busy/);
-    expect(fc.sent).toHaveLength(0);
+    expect(fc.sent).toHaveLength(1);
   });
 
   it("does not hand back a remembered hash that reverted on chain", async () => {
@@ -546,5 +548,55 @@ describe("already known", () => {
     expect(res.success).toEqual(["1"]);
     expect(res.tracking["1"]?.supertxHash).toBe(h);
     expect(fc.sent).toHaveLength(1);
+  });
+});
+
+describe("what the v1 site actually sends (Zeeshan's review)", () => {
+  it("defaults to the site's payable-fallback Multicall3", () => {
+    expect(MIGRATION_MULTICALL_ADDRESS).toBe(
+      "0x35C06897600d29587515C526e523984e176Bf747",
+    );
+    const c = loadConfig({
+      RELAYER_PRIVATE_KEY: `0x${"11".repeat(32)}`,
+      CHAIN_CONFIGS: JSON.stringify({
+        "1": { rpcUrl: "https://rpc.invalid", allowedPools: [POOL] },
+      }),
+    });
+    expect(c.chains.get(1)?.multicallAddress).toBe(MIGRATION_MULTICALL_ADDRESS);
+    expect(c.maxCallsPerBatch).toBe(100);
+    expect(c.chains.get(1)?.maxCallsPerHour).toBe(300);
+  });
+
+  it("accepts one batch with every note a user has on a chain (21+ calls)", async () => {
+    const fc = fakeClient();
+    const relayer = new MigrationRelayer(
+      config({ maxCallsPerBatch: 100 }, { maxCallsPerHour: 10 }),
+      () => fc.client,
+    );
+    const big = {
+      ...good(1),
+      callData: batch(
+        Array.from({ length: 25 }, (_, i) => ({
+          target: POOL,
+          callData: withdrawCall(0n, BigInt(i + 1)),
+        })),
+      ),
+    };
+    // Larger than the whole hourly budget, but the hour is unused: it goes.
+    const res = await relayer.migrate([big]);
+    expect(res.success).toEqual(["1"]);
+    // The next batch waits for the budget.
+    expect((await relayer.migrate([good(2)])).errors["2"]).toMatch(/busy/);
+  });
+
+  it("does not reuse a nonce when the RPC's pending count lags behind a send", async () => {
+    const fc = fakeClient();
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    await relayer.migrate([good(1)]);
+    fc.state.nonce = 0; // a different backend that has not seen it yet
+    fc.known.clear();
+    fc.client.isKnownTransaction = async () => true; // but it is in flight
+    await relayer.migrate([good(2)]);
+    expect(fc.sent.map((s) => s.nonce)).toEqual([0, 1]);
   });
 });

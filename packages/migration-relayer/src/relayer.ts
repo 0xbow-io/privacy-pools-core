@@ -200,6 +200,8 @@ const DEDUPE_TTL_MS = 30 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 /** Unmined sends on a chain above which new ones are refused. */
 const MAX_UNMINED = 3;
+/** How long our own last nonce is trusted over the node's pending count. */
+const NONCE_MEMORY_MS = 60 * 1000;
 
 export class MigrationRelayer {
   readonly address: Address;
@@ -210,6 +212,8 @@ export class MigrationRelayer {
   private readonly recent = new Map<string, { hash: Hash; at: number }>();
   /** Sends per chain over the last hour (time, withdraw calls), for the gas budget. */
   private readonly sends = new Map<number, { at: number; calls: number }[]>();
+  /** Last nonce this instance broadcast per chain, to cover a lagging pending count. */
+  private readonly lastNonce = new Map<number, { nonce: number; at: number }>();
 
   constructor(
     private readonly config: RelayerConfig,
@@ -300,6 +304,8 @@ export class MigrationRelayer {
     if (already) {
       if (await reusable(client, already.hash)) return already.hash;
       this.recent.delete(key);
+      // That tx was dropped, so its nonce is free again: trust the node.
+      this.lastNonce.delete(tx.chainId);
     }
 
     // A zero-value withdraw can be repeated forever on the same funds (each
@@ -317,7 +323,9 @@ export class MigrationRelayer {
     );
     this.sends.set(tx.chainId, window);
     const used = window.reduce((n, s) => n + s.calls, 0);
-    if (used + calls > chain.maxCallsPerHour) {
+    // One batch larger than the whole budget still goes through when the hour
+    // is otherwise unused, so a large holder is never refused forever.
+    if (used > 0 && used + calls > chain.maxCallsPerHour) {
       throw new RelayRefused("relayer is busy, try again later");
     }
 
@@ -391,7 +399,14 @@ export class MigrationRelayer {
           data: tx.callData,
         });
       }
-      const nonce = await client.getPendingNonce(this.address);
+      // The pending count can lag right after a send behind a load-balanced
+      // RPC, handing out the same nonce twice. Use the larger of it and the
+      // last nonce we used + 1, but only shortly after that send: past that,
+      // trust the node, so a dropped tx does not leave a gap behind it.
+      let nonce = await client.getPendingNonce(this.address);
+      const last = this.lastNonce.get(tx.chainId);
+      if (last && now - last.at < NONCE_MEMORY_MS && last.nonce + 1 > nonce)
+        nonce = last.nonce + 1;
       const signed = await client.signTransaction({
         to: tx.to,
         data: tx.callData,
@@ -410,12 +425,14 @@ export class MigrationRelayer {
         // "already known", "nonce too low" after our own tx landed, or a
         // timeout after the node took it: the send worked.
         if (await landed(client, hash)) {
+          this.lastNonce.set(tx.chainId, { nonce, at: now });
           window.push({ at: now, calls });
           this.afterSend(chain, client);
           return hash;
         }
         // The node already holds this exact signed tx: it was sent.
         if (/already known/i.test(e instanceof Error ? e.message : String(e))) {
+          this.lastNonce.set(tx.chainId, { nonce, at: now });
           window.push({ at: now, calls });
           this.afterSend(chain, client);
           return hash;
@@ -448,6 +465,7 @@ export class MigrationRelayer {
       }
       // Only sends that reached the chain count against the budget, so a
       // flaky RPC cannot lock out valid migrations.
+      this.lastNonce.set(tx.chainId, { nonce, at: now });
       window.push({ at: now, calls });
       this.afterSend(chain, client);
       return hash;

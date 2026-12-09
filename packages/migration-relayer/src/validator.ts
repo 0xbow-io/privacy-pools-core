@@ -33,7 +33,7 @@ export const validateMigrationBatch = (
   maxCalls: number,
 ): number => {
   if (tx.to.toLowerCase() !== chain.multicallAddress.toLowerCase()) {
-    throw new InvalidCalldata("batch must target Multicall3");
+    throw new InvalidCalldata("batch must target the migration multicall");
   }
   if (!tx.callData.toLowerCase().startsWith(AGGREGATE3_SELECTOR)) {
     throw new InvalidCalldata("batch must call aggregate3");

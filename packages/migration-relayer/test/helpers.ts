@@ -10,7 +10,7 @@ import {
 } from "viem";
 import type { ChainConfig, RelayerConfig } from "../src/config.js";
 import type { ChainClient } from "../src/relayer.js";
-import { MULTICALL3_ADDRESS } from "../src/config.js";
+import { MIGRATION_MULTICALL_ADDRESS } from "../src/config.js";
 
 export const POOL: Address = getAddress(
   "0x1111111111111111111111111111111111111111",
@@ -108,7 +108,7 @@ export const batch = (
 export const chain = (overrides: Partial<ChainConfig> = {}): ChainConfig => ({
   chainId: 10,
   rpcUrl: "https://rpc.invalid/key-abc",
-  multicallAddress: MULTICALL3_ADDRESS,
+  multicallAddress: MIGRATION_MULTICALL_ADDRESS,
   allowedPools: [POOL],
   maxCallsPerHour: 30,
   ...overrides,

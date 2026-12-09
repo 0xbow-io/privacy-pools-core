@@ -8,9 +8,16 @@ import {
   type Hex,
 } from "viem";
 
-/** Multicall3 is deployed at the same address on every chain we support. */
-export const MULTICALL3_ADDRESS: Address =
-  "0xcA11bde05977b3631167028862bE2a173976CA11";
+/**
+ * The Multicall3 copy the v1 site sends every migration batch to
+ * (MULTICALL3_WITH_FALLBACK in privacy-pools-website
+ * src/migration/utils/constants.ts). It has a payable fallback because a
+ * zero-value withdraw still sends ETH to the processooor, which here is the
+ * multicall itself, and the canonical Multicall3 would revert. Same address on
+ * Ethereum, OP, Arbitrum and BSC.
+ */
+export const MIGRATION_MULTICALL_ADDRESS: Address =
+  "0x35C06897600d29587515C526e523984e176Bf747";
 
 export interface ChainConfig {
   chainId: number;
@@ -79,7 +86,8 @@ const positiveInt = (
  *
  *   RELAYER_PRIVATE_KEY  sender EOA key, funded with native gas on every chain
  *   CHAIN_CONFIGS        JSON: { "<chainId>": { rpcUrl, allowedPools, multicallAddress?, maxFeePerGasGwei?, minBalanceEth?, maxCallsPerHour? } }
- *   MAX_CALLS_PER_BATCH  optional, default 20
+ *   MAX_CALLS_PER_BATCH  optional, default 100. The site puts every note a user
+ *                        has on a chain (all of its pools) in one batch.
  *   MAX_BATCHES_PER_REQUEST optional, default 10
  */
 export const loadConfig = (
@@ -111,7 +119,7 @@ export const loadConfig = (
     chains.set(chainId, {
       chainId,
       rpcUrl: c.rpcUrl,
-      multicallAddress: c.multicallAddress ?? MULTICALL3_ADDRESS,
+      multicallAddress: c.multicallAddress ?? MIGRATION_MULTICALL_ADDRESS,
       allowedPools: c.allowedPools,
       maxFeePerGasWei:
         c.maxFeePerGasGwei === undefined
@@ -121,7 +129,7 @@ export const loadConfig = (
         c.minBalanceEth === undefined
           ? undefined
           : parseEther(String(c.minBalanceEth)),
-      maxCallsPerHour: c.maxCallsPerHour ?? 100,
+      maxCallsPerHour: c.maxCallsPerHour ?? 300,
     });
   }
 
@@ -130,7 +138,7 @@ export const loadConfig = (
     chains,
     maxCallsPerBatch: positiveInt(
       "MAX_CALLS_PER_BATCH",
-      20,
+      100,
       env.MAX_CALLS_PER_BATCH,
     ),
     maxBatchesPerRequest: positiveInt(

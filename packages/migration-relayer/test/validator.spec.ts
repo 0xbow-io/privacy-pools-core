@@ -6,12 +6,12 @@ import {
   validateMigrationBatch,
   WITHDRAW_SELECTOR,
 } from "../src/validator.js";
-import { MULTICALL3_ADDRESS } from "../src/config.js";
+import { MIGRATION_MULTICALL_ADDRESS } from "../src/config.js";
 import { batch, chain, OTHER, POOL, withdrawCall } from "./helpers.js";
 
 const ok = (
   callData: `0x${string}`,
-  to: string = MULTICALL3_ADDRESS,
+  to: string = MIGRATION_MULTICALL_ADDRESS,
   max = 20,
 ) => validateMigrationBatch({ to, callData }, chain(), max);
 
@@ -105,7 +105,9 @@ describe("validateMigrationBatch", () => {
     const three = batch(
       [0, 1, 2].map(() => ({ target: POOL, callData: withdrawCall() })),
     );
-    expect(() => ok(three, MULTICALL3_ADDRESS, 2)).toThrow("more than 2");
+    expect(() => ok(three, MIGRATION_MULTICALL_ADDRESS, 2)).toThrow(
+      "more than 2",
+    );
   });
 
   it("refuses undecodable bytes after the selector", () => {
