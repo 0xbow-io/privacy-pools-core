@@ -145,7 +145,7 @@ export async function relayerDetailsHandler(
 
     next();
   } catch (error) {
-    console.error(error);
+    logger.error("Details handler failed", { error });
     next(error);
   }
 }

@@ -18,6 +18,8 @@ import { encodePath, hopsFromAddressRoute } from './pools.js';
 import { ChainId } from '../../types.js';
 import { RelayerConfig } from '../../config/index.js';
 import { Quote, QuoteInNativeTokenParams, SwapProvider, SwapWithRefundParams } from '../swap.provider.interface.js';
+import { createModuleLogger } from "../../logger/index.js";
+import { safeChainErrorMessage } from "../../redact.js";
 
 export type UniswapQuote = {
   chainId: ChainId;
@@ -223,8 +225,7 @@ export class UniswapProvider implements SwapProvider {
       };
     } catch (error) {
       if (error instanceof Error && isViemError(error)) {
-        const { metaMessages, shortMessage } = error;
-        throw BlockchainError.txError((metaMessages ? metaMessages[0] : undefined) || shortMessage);
+        throw BlockchainError.txError(safeChainErrorMessage(error));
       } else {
         throw RelayerError.unknown("Something went wrong while quoting");
       }
@@ -515,7 +516,7 @@ export class UniswapProvider implements SwapProvider {
         gas: estimateGas * 11n / 10n
       };
     } catch (e) {
-      console.error(e);
+      logger.error("Swap simulation failed", { error: e });
       throw e;
     }
 
@@ -580,5 +581,7 @@ export class UniswapProvider implements SwapProvider {
     return txHash;
   }
 }
+
+const logger = createModuleLogger(UniswapProvider);
 
 export const uniswapProvider = new UniswapProvider();

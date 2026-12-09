@@ -1,12 +1,17 @@
 import winston from 'winston';
+import { redactUrls } from '../redact.js';
 
 const logFormat = winston.format.combine(
   winston.format.timestamp(),
   winston.format.errors({ stack: true }),
   winston.format.json({
+    // Every string in a log line has URLs redacted: viem errors embed the RPC
+    // URL, which carries the provider API key.
     replacer: (_key: string, value: unknown) => {
-      return typeof value === 'bigint' ? value.toString(10): value;
-    } 
+      if (typeof value === 'bigint') return value.toString(10);
+      if (typeof value === 'string') return redactUrls(value);
+      return value;
+    }
   })
 );
 

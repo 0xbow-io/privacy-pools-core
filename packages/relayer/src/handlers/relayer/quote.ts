@@ -211,7 +211,7 @@ export async function relayQuoteHandler(
 
     res.status(200).json(res.locals.marshalResponse(quoteResponse));
   } catch (error) {
-    console.error(error);
+    logger.error("Quote handler failed", { error });
     next(error);
   }
 }

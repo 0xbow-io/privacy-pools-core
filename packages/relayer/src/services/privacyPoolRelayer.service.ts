@@ -27,6 +27,7 @@ import { WRAPPED_NATIVE_TOKEN_ADDRESS } from "../providers/uniswap/constants.js"
 import { Withdrawal, WithdrawalProof } from "@0xbow/privacy-pools-core-sdk";
 import { privateKeyToAccount } from "viem/accounts";
 import { ChainId } from "../types.js";
+import { redactUrls, safeChainErrorMessage } from "../redact.js";
 
 /**
  * Nullifiers of requests currently being processed, keyed `${chainId}:${nullifierHash}`.
@@ -108,36 +109,11 @@ export class PrivacyPoolRelayer {
         requestId,
       };
     } catch (error) {
-      let errorMessage: string;
-      if (error instanceof RelayerError) {
-        errorMessage = error.toPrettyString();
-      } else {
-        // TODO: we might want to remove all this section or refactor it for a cleaner web3 error parser into RelayerError types
-        try {
-          // Convert to string to handle both Error objects and other types
-          const errorStr = typeof error === 'object' ? JSON.stringify(error, (key, value) =>
-            typeof value === 'bigint' ? value.toString() : value) : String(error);
-
-          // Try to parse the error if it's JSON
-          const errorObj = JSON.parse(errorStr);
-
-          // Extract contract error message if available
-          if (errorObj.cause?.metaMessages && errorObj.cause.metaMessages.length > 0) {
-            // First message is usually the contract error
-            const contractError = errorObj.cause.metaMessages[0].trim();
-            errorMessage = contractError.startsWith('Error:')
-              ? contractError.substring(6).trim()
-              : contractError;
-          } else if (errorObj.shortMessage) {
-            errorMessage = errorObj.shortMessage;
-          } else {
-            errorMessage = "Unknown contract error";
-          }
-        } catch {
-          // If we can't parse the error, just use the string representation
-          errorMessage = String(error);
-        }
-      }
+      // This message is returned to the client and stored: it must never carry
+      // raw viem error text, which embeds the RPC URL and its API key.
+      const errorMessage = error instanceof RelayerError
+        ? redactUrls(error.toPrettyString())
+        : safeChainErrorMessage(error);
 
       await this.db.updateFailedRequest(requestId, errorMessage);
       return {
@@ -239,8 +215,7 @@ export class PrivacyPoolRelayer {
       result = await this.sdkProvider.broadcastWithdrawal(withdrawal, chainId);
     } catch (error) {
       if (isViemError(error)) {
-        const { metaMessages, shortMessage } = error;
-        throw BlockchainError.txError((metaMessages ? metaMessages[0] : undefined) || shortMessage);
+        throw BlockchainError.txError(safeChainErrorMessage(error));
       } else {
         throw RelayerError.unknown("Something went wrong while broadcasting Tx");
       }

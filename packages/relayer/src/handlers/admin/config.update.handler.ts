@@ -3,6 +3,9 @@ import { ConfigChangeMarshall } from "../../types.js";
 import { UpdateConfigRequest } from "../../middlewares/admin/config.middleware.js";
 import { RelayerConfig } from "../../config/index.js";
 import { redactUrl } from "../../redact.js";
+import { createModuleLogger } from "../../logger/index.js";
+
+const logger = createModuleLogger(configUpdateHandler);
 
 /**
  * Handler for the relayer config endpoint.
@@ -34,7 +37,7 @@ export async function configUpdateHandler(
 
     next();
   } catch (error) {
-    console.error('Error in configUpdateHandler:', error);
+    logger.error("configUpdateHandler failed", { error });
     next(error);
   }
 }

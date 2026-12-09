@@ -2,6 +2,9 @@ import { NextFunction, Response } from "express";
 import { ConfigChangeMarshall } from "../../types.js";
 import { DeleteConfigRequest } from "../../middlewares/admin/config.middleware.js";
 import { RelayerConfig } from "../../config/index.js";
+import { createModuleLogger } from "../../logger/index.js";
+
+const logger = createModuleLogger(configDeleteHandler);
 
 /**
  * Handler for the relayer config delete endpoint.
@@ -33,7 +36,7 @@ export async function configDeleteHandler(
 
     next();
   } catch (error) {
-    console.error('Error in configDeleteHandler:', error);
+    logger.error("configDeleteHandler failed", { error });
     next(error);
   }
 }
