@@ -161,7 +161,7 @@ export const loadConfig = (
  * "1e-7", which viem rejects, and a tiny L2 tip floor is a realistic value.
  */
 const decimal = (n: number): string =>
-  n.toLocaleString("fullwide", {
+  n.toLocaleString("en-US", {
     useGrouping: false,
     maximumFractionDigits: 20,
   });
