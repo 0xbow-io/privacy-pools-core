@@ -69,6 +69,22 @@ export const handle = async (
       return json(200, { ok: true, address: relayer().address });
     }
 
+    // POST /migrate/status { hash } keeps the hash out of the URL, so request
+    // logs do not hold it. GET /migrate/status/:hash is what the v1 site calls
+    // today, through its own server-side proxy.
+    if (path.endsWith("/migrate/status")) {
+      if (method !== "POST") return json(405, { error: "Method not allowed" });
+      let hash: unknown;
+      try {
+        hash = (JSON.parse(req.body ?? "") as { hash?: unknown }).hash;
+      } catch {
+        return json(400, { error: "Request body is not valid JSON" });
+      }
+      if (typeof hash !== "string" || !/^0x[a-fA-F0-9]{64}$/.test(hash))
+        return json(400, { error: "Invalid hash" });
+      return json(200, await relayer().status(hash as Hash));
+    }
+
     const statusMatch = /\/migrate\/status\/([^/]+)$/.exec(path);
     if (statusMatch) {
       if (method !== "GET") return json(405, { error: "Method not allowed" });

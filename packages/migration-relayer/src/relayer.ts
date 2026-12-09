@@ -342,7 +342,6 @@ export class MigrationRelayer {
     // its hash is known before it is broadcast: whatever the broadcast says, we
     // can ask the chain whether this exact tx got through before calling it a
     // failure or sending anything else.
-    window.push(now);
     for (let attempt = 0; ; attempt += 1) {
       if (attempt > 0) {
         // Another instance took the nonce. Re-check the batch is still valid
@@ -372,6 +371,7 @@ export class MigrationRelayer {
         // "already known", "nonce too low" after our own tx landed, or a
         // timeout after the node took it: the send worked.
         if (await landed(client, hash)) {
+          window.push(now);
           this.afterSend(chain, client);
           return hash;
         }
@@ -389,6 +389,9 @@ export class MigrationRelayer {
         }
         throw e;
       }
+      // Only sends that reached the chain count against the budget, so a
+      // flaky RPC cannot lock out valid migrations.
+      window.push(now);
       this.afterSend(chain, client);
       return hash;
     }

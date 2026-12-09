@@ -27,7 +27,4 @@ package:
 functions:
   relay:
     handler: bundle/lambda.handler
-    # One instance at a time keeps the sender's nonces in order and makes the
-    # hourly send budget global.
-    reservedConcurrency: 1
     url: true

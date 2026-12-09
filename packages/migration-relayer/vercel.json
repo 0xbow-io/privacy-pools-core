@@ -8,6 +8,7 @@
   },
   "rewrites": [
     { "source": "/migrate", "destination": "/api/migrate" },
+    { "source": "/migrate/status", "destination": "/api/migrate/status" },
     { "source": "/migrate/status/:hash", "destination": "/api/migrate/status/:hash" },
     { "source": "/health", "destination": "/api/health" }
   ]

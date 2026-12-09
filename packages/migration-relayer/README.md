@@ -47,6 +47,7 @@ pay twice.
 | --- | --- | --- |
 | POST | `/migrate` | body `[{ txId, chainId, to, callData }]`, returns `{ success, failed, tracking: { [txId]: { supertxHash } }, errors }`. 502 if nothing was sent. |
 | GET | `/migrate/status/:hash` | `{ status: PENDING \| MINING \| MINED_SUCCESS \| FAILED, error, txHash }` |
+| POST | `/migrate/status` | body `{ hash }`, same answer. Keeps the hash out of URLs and request logs. |
 | GET | `/health` | `{ ok, address }`, the sender address to fund |
 
 `supertxHash` keeps the old field name so the site needs no change. It is the
@@ -76,15 +77,23 @@ refuses to send during a gas spike. `maxSendsPerHour` is the gas budget above.
 `minBalanceEth` logs `LOW_BALANCE` after a send once the sender drops below it,
 and an empty sender logs `OUT_OF_FUNDS`. Alert on both.
 
-### One instance
+### Instances
 
-Run a single instance. Sends on a chain are serialized inside an instance and
-the nonce is read from the node for each send, so a failed send leaves no gap,
-and a collision with another instance is retried once with a fresh nonce. Two
-instances sending at the same moment can still race (the later send may
-replace the earlier one if gas moved more than 10%), and the gas budget is per
-instance. Lambda (`reservedConcurrency: 1`) and Cloud Run (`--max-instances 1`)
-pin this. Vercel cannot cap instances, so it is the weakest of the three here.
+Sends on a chain are serialized inside an instance, and the nonce is read from
+the node for each send, so a failed send leaves no gap. Each tx is signed
+locally and its hash checked on chain before anything is called a failure, so
+an "already known" or a lost answer is never sent twice. A nonce collision with
+another instance is re-simulated and retried once.
+
+One instance that takes concurrent requests is best: Cloud Run
+(`--max-instances 1`, it queues up to 80 requests per instance) and Cloud
+Functions gen 2 (`--max-instances 1 --concurrency 80 --cpu 1`). Lambda runs one
+request per instance, so capping it at one would 429 every concurrent user and
+status poll; `serverless.yml` leaves it uncapped and relies on the collision
+handling. Vercel cannot cap instances either. With several instances, two
+sends at the same moment can still race (the later may replace the earlier if
+gas moved more than 10% in between), and the gas budget is per instance, so
+set `maxSendsPerHour` with that in mind.
 
 ## Deploy
 
@@ -97,8 +106,8 @@ yarn --cwd packages/migration-relayer bundle   # bundle/{lambda,node,web}.mjs
 ### AWS Lambda
 
 `serverless.yml` deploys a Lambda Function URL (an HTTP API caps requests at
-30 s, too short for several batches) with a 120 s timeout and reserved
-concurrency 1. The key is read from Secrets Manager at deploy time.
+30 s, too short for several batches) with a 120 s timeout. See Instances above
+for why it is not capped at one. The key is read from Secrets Manager at deploy time.
 
 ```bash
 aws secretsmanager create-secret --name pp-migration-relayer/private-key --secret-string 0x...
@@ -121,7 +130,7 @@ gcloud run deploy migration-relayer \
 ### Google Cloud Functions (gen 2)
 
 The `migrationRelayer` export of `bundle/node.mjs` is a standard `(req, res)`
-handler: `--entry-point=migrationRelayer --max-instances=1`, secrets via
+handler: `--entry-point=migrationRelayer --max-instances=1 --concurrency=80 --cpu=1`, secrets via
 `--set-secrets` as above.
 
 ### Vercel

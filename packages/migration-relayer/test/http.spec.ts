@@ -84,6 +84,24 @@ describe("handle", () => {
     ).toBe(502);
   });
 
+  it("POST /migrate/status takes the hash in the body", async () => {
+    const ok = await handle(
+      {
+        method: "POST",
+        path: "/migrate/status",
+        body: JSON.stringify({ hash: `0x${"cd".repeat(32)}` }),
+      },
+      relayer,
+    );
+    expect(ok.status).toBe(200);
+    expect(JSON.parse(ok.body).status).toBe("PENDING");
+    const bad = await handle(
+      { method: "POST", path: "/migrate/status", body: '{"hash":"0x12"}' },
+      relayer,
+    );
+    expect(bad.status).toBe(400);
+  });
+
   it("GET /migrate/status/:hash validates the hash", async () => {
     expect(
       (

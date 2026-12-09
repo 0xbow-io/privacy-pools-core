@@ -142,6 +142,25 @@ describe("MigrationRelayer.migrate", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("does not count a broadcast that never reached the chain against the budget", async () => {
+    const fc = fakeClient();
+    let fail = 2;
+    fc.client.sendRawTransaction = async (signed) => {
+      if (fail > 0) {
+        fail -= 1;
+        throw new Error("HTTP request failed. Status: 502");
+      }
+      return fc.broadcast(signed);
+    };
+    const relayer = new MigrationRelayer(
+      config({}, { maxSendsPerHour: 1 }),
+      () => fc.client,
+    );
+    const res = await relayer.migrate([good(1), good(2), good(3)]);
+    expect(res.failed).toEqual(["1", "2"]);
+    expect(res.success).toEqual(["3"]);
+  });
+
   it("caps sends per chain per hour, so a looping caller cannot drain the key", async () => {
     let t = 1_000_000;
     const { client, sent } = fakeClient();
