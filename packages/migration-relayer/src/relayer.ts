@@ -302,7 +302,13 @@ export class MigrationRelayer {
     const key = `${tx.chainId}:${keccak256(tx.callData)}`;
     const already = this.recent.get(key);
     if (already) {
-      if (await reusable(client, already.hash)) return already.hash;
+      let keep: boolean;
+      try {
+        keep = await reusable(client, already.hash);
+      } catch (e) {
+        throw new RelayRefused("network unavailable, try again", { cause: e });
+      }
+      if (keep) return already.hash;
       this.recent.delete(key);
       // That tx was dropped, so its nonce is free again: trust the node.
       this.lastNonce.delete(tx.chainId);
@@ -536,14 +542,12 @@ const landed = async (client: ChainClient, hash: Hash): Promise<boolean> => {
  * (and re-simulated first, which refuses it if the proofs are now stale).
  */
 const reusable = async (client: ChainClient, hash: Hash): Promise<boolean> => {
-  try {
-    const receipt = await client.getReceiptStatus(hash);
-    if (receipt === "success") return true;
-    if (receipt === "reverted") return false;
-    return await client.isKnownTransaction(hash);
-  } catch {
-    return false;
-  }
+  // RPC errors propagate: "could not ask" is not "dropped", and treating it
+  // as dropped would resend a batch that may be mining.
+  const receipt = await client.getReceiptStatus(hash);
+  if (receipt === "success") return true;
+  if (receipt === "reverted") return false;
+  return client.isKnownTransaction(hash);
 };
 
 /**

@@ -33,7 +33,7 @@ nullifier and re-creates the note, so nothing in the calldata stops one note
 holder from looping migrations on our gas. Two things bound it:
 
 - `maxCallsPerHour` per chain (default 300). It counts withdraw() calls, not
-  transactions, since a batch carries up to 20 and gas scales with them. Over
+  transactions, since a batch carries up to 100 and gas scales with them. Over
   it, batches are refused with
   `relayer is busy, try again later`.
 - Keep only a small float on the sender. Top it up when `LOW_BALANCE` fires.

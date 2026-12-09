@@ -353,6 +353,22 @@ describe("MigrationRelayer.migrate", () => {
     expect(fc.sent).toHaveLength(1);
   });
 
+  it("keeps a remembered hash when the RPC cannot be asked about it", async () => {
+    const fc = fakeClient();
+    const relayer = new MigrationRelayer(config(), () => fc.client);
+    await relayer.migrate([good(1)]);
+    fc.client.getReceiptStatus = async () => {
+      throw new HttpRequestError({ url: "https://rpc.invalid", status: 429 });
+    };
+    const retry = await relayer.migrate([good(1)]);
+    expect(retry.errors["1"]).toBe("network unavailable, try again");
+    expect(fc.sent).toHaveLength(1); // nothing resent
+    fc.client.getReceiptStatus = async () => null; // RPC back, tx pending
+    const again = await relayer.migrate([good(1)]);
+    expect(again.success).toEqual(["1"]);
+    expect(fc.sent).toHaveLength(1);
+  });
+
   it("a remembered hash that never reached the chain is forgotten and the batch is sent", async () => {
     const fc = fakeClient();
     const relayer = new MigrationRelayer(config(), () => fc.client);
