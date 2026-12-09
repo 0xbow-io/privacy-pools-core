@@ -27,4 +27,10 @@ package:
 functions:
   relay:
     handler: bundle/lambda.handler
+    # One copy at a time, so the in-memory hourly budget (maxCallsPerHour) is
+    # the real total, not a per-copy allowance that grows with scale-out.
+    # Requests that arrive while it is busy get a 429. The v1 site already
+    # retries status polls on error, and a refused migration is retried by
+    # the user, which is cheaper than an unbounded gas budget.
+    reservedConcurrency: 1
     url: true

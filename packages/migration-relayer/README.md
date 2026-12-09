@@ -96,15 +96,18 @@ locally and its hash checked on chain before anything is called a failure, so
 an "already known" or a lost answer is never sent twice. A nonce collision with
 another instance is re-simulated and retried once.
 
-One instance that takes concurrent requests is best: Cloud Run
-(`--max-instances 1`, it queues up to 80 requests per instance) and Cloud
-Functions gen 2 (`--max-instances 1 --concurrency 80 --cpu 1`). Lambda runs one
-request per instance, so capping it at one would 429 every concurrent user and
-status poll; `serverless.yml` leaves it uncapped and relies on the collision
-handling. Vercel cannot cap instances either. With several instances, two
-sends at the same moment can still race (the later may replace the earlier if
-gas moved more than 10% in between), and the gas budget is per instance, so
-set `maxCallsPerHour` with that in mind.
+The gas budget is counted in memory, so it is only a real total on a single
+instance. Every deploy here is pinned to one:
+
+- Cloud Run: `--max-instances 1` (one instance still takes up to 80 requests
+  at once).
+- Cloud Functions gen 2: `--max-instances 1 --concurrency 80 --cpu 1`.
+- Lambda: `reservedConcurrency: 1`. Lambda serves one request per copy, so a
+  request arriving mid-migration gets a 429. The v1 site retries status polls
+  on error, and a refused migration is retried by the user.
+- Vercel cannot cap instances, so each new instance starts with a fresh
+  budget. Use it only with a Vercel Firewall rate limit on `/migrate`, or pick
+  one of the others.
 
 ## Deploy
 
@@ -117,8 +120,8 @@ yarn --cwd packages/migration-relayer bundle   # bundle/{lambda,node,web}.mjs
 ### AWS Lambda
 
 `serverless.yml` deploys a Lambda Function URL (an HTTP API caps requests at
-30 s, too short for several batches) with a 120 s timeout. See Instances above
-for why it is not capped at one. The key is read from Secrets Manager at deploy time.
+30 s, too short for several batches) with a 120 s timeout and reserved
+concurrency 1 (see Instances above). The key is read from Secrets Manager at deploy time.
 
 ```bash
 aws secretsmanager create-secret --name pp-migration-relayer/private-key --secret-string 0x...
