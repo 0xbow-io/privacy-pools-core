@@ -87,7 +87,9 @@ own secret store, so the key is never in the repo or the image.
 on Ethereum, OP, Arbitrum and BSC). Each tx offers up to 2x
 the base fee (only what is used is paid) so a short spike does not strand it.
 `maxFeePerGasGwei` caps that offer and refuses to send when even the plain
-estimate is above it. `maxCallsPerHour` is the gas budget above.
+estimate is above it. `minPriorityFeeGwei` sets a floor for the tip, for RPCs
+that suggest one far below what blocks pay (Alchemy on Ethereum suggests ~180
+wei; blocks pay ~0.025 gwei, so 0.03 is a sane floor there). `maxCallsPerHour` is the gas budget above.
 `minBalanceEth` logs `LOW_BALANCE` after a send once the sender drops below it,
 an empty sender logs `OUT_OF_FUNDS`, and 3 or more unmined sends on a chain
 log `STUCK_TXS` and pause new sends (`relayer is busy`) until they clear. Alert

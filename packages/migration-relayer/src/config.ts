@@ -31,6 +31,8 @@ export interface ChainConfig {
   maxFeePerGasWei?: bigint;
   /** Log a LOW_BALANCE warning once the sender holds less than this (wei). */
   minBalanceWei?: bigint;
+  /** Floor for the priority fee (wei). Some RPCs suggest a tip far below what blocks pay. */
+  minPriorityFeeWei?: bigint;
   /** Most withdraw() calls relayed per rolling hour on this chain, per instance. Bounds gas a caller can burn looping zero-value withdrawals. */
   maxCallsPerHour: number;
 }
@@ -55,6 +57,7 @@ const chainSchema = z.object({
   allowedPools: z.array(addressSchema).min(1),
   maxFeePerGasGwei: z.number().positive().optional(),
   minBalanceEth: z.number().positive().optional(),
+  minPriorityFeeGwei: z.number().positive().optional(),
   maxCallsPerHour: z.number().int().positive().optional(),
 });
 
@@ -85,7 +88,7 @@ const positiveInt = (
  * its own secret store, so this is the one place configuration enters.
  *
  *   RELAYER_PRIVATE_KEY  sender EOA key, funded with native gas on every chain
- *   CHAIN_CONFIGS        JSON: { "<chainId>": { rpcUrl, allowedPools, multicallAddress?, maxFeePerGasGwei?, minBalanceEth?, maxCallsPerHour? } }
+ *   CHAIN_CONFIGS        JSON: { "<chainId>": { rpcUrl, allowedPools, multicallAddress?, maxFeePerGasGwei?, minPriorityFeeGwei?, minBalanceEth?, maxCallsPerHour? } }
  *   MAX_CALLS_PER_BATCH  optional, default 100. The site puts every note a user
  *                        has on a chain (all of its pools) in one batch.
  *   MAX_BATCHES_PER_REQUEST optional, default 10
@@ -129,6 +132,10 @@ export const loadConfig = (
         c.minBalanceEth === undefined
           ? undefined
           : parseEther(String(c.minBalanceEth)),
+      minPriorityFeeWei:
+        c.minPriorityFeeGwei === undefined
+          ? undefined
+          : parseGwei(String(c.minPriorityFeeGwei)),
       maxCallsPerHour: c.maxCallsPerHour ?? 300,
     });
   }

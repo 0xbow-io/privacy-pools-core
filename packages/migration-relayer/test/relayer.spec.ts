@@ -216,6 +216,31 @@ describe("MigrationRelayer.migrate", () => {
     expect(retry.errors["1"]).toBe("simulation reverted");
   });
 
+  it("raises the tip to minPriorityFeeGwei, within the max fee", async () => {
+    const fc = fakeClient(); // estimate tip 0.001 gwei, base 1.5 gwei
+    const signed: { max: bigint; tip: bigint }[] = [];
+    const sign = fc.client.signTransaction;
+    fc.client.signTransaction = async (args) => {
+      signed.push({ max: args.maxFeePerGas, tip: args.maxPriorityFeePerGas });
+      return sign(args);
+    };
+    await new MigrationRelayer(
+      config({}, { minPriorityFeeWei: 30_000_000n }),
+      () => fc.client,
+    ).migrate([good(1)]);
+    expect(signed[0]).toEqual({ tip: 30_000_000n, max: 3_030_000_000n });
+    // A cap below the tip pulls the tip down with it.
+    await new MigrationRelayer(
+      config(
+        {},
+        { minPriorityFeeWei: 30_000_000n, maxFeePerGasWei: 2_000_000_000n },
+      ),
+      () => fc.client,
+    ).migrate([good(2)]);
+    expect(signed[1]?.max).toBe(2_000_000_000n);
+    expect(signed[1]!.tip <= signed[1]!.max).toBe(true);
+  });
+
   it("refuses to queue behind a backlog of unmined sends", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const fc = fakeClient();

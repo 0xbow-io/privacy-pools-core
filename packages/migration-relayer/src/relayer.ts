@@ -394,13 +394,25 @@ export class MigrationRelayer {
     // The estimate is baseFee * 1.2 + tip, which two full blocks in a row
     // outrun, leaving the tx (and every send queued behind its nonce) stuck.
     // Offer up to 2x the base fee, within the cap. Only what is used is paid.
-    let maxFeePerGas = fees.baseFeePerGas * 2n + fees.maxPriorityFeePerGas;
+    // Some RPCs suggest a tip far below what blocks actually pay (Alchemy on
+    // Ethereum: ~180 wei vs ~0.025 gwei), slow enough to outlast the site's
+    // status poll. minPriorityFeeGwei sets a floor.
+    let maxPriorityFeePerGas = fees.maxPriorityFeePerGas;
+    if (
+      chain.minPriorityFeeWei !== undefined &&
+      maxPriorityFeePerGas < chain.minPriorityFeeWei
+    )
+      maxPriorityFeePerGas = chain.minPriorityFeeWei;
+    let maxFeePerGas = fees.baseFeePerGas * 2n + maxPriorityFeePerGas;
     if (maxFeePerGas < fees.maxFeePerGas) maxFeePerGas = fees.maxFeePerGas;
     if (
       chain.maxFeePerGasWei !== undefined &&
       maxFeePerGas > chain.maxFeePerGasWei
     )
       maxFeePerGas = chain.maxFeePerGasWei;
+    // The tip can never exceed the max fee.
+    if (maxPriorityFeePerGas > maxFeePerGas)
+      maxPriorityFeePerGas = maxFeePerGas;
 
     // The nonce is read from the node for every send rather than counted
     // locally, so a send that failed leaves no gap. The tx is signed here, so
@@ -436,7 +448,7 @@ export class MigrationRelayer {
         gas: (gas * (100n + GAS_BUFFER_PCT)) / 100n,
         nonce,
         maxFeePerGas,
-        maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+        maxPriorityFeePerGas,
       });
       const hash = keccak256(signed);
       // Remembered before broadcasting, so a client retrying after a timeout
