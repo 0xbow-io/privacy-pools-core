@@ -1,6 +1,7 @@
 import bodyParser from "body-parser";
 import cors from "cors";
 import express, { Express, NextFunction, Request, Response } from "express";
+import { getBuildInfo } from "./buildInfo.js";
 import { RelayerConfig } from "./config/index.js";
 import { createModuleLogger } from "./logger/index.js";
 import { adminMiddleware } from "./middlewares/admin/admin.middleware.js";
@@ -56,6 +57,11 @@ export async function createApp(): Promise<Express> {
   app.use("/ping", (req: Request, res: Response, next: NextFunction) => {
     res.send("pong");
     next();
+  });
+
+  // build provenance: which commit this deployment runs
+  app.get("/version", (_req: Request, res: Response) => {
+    res.json(getBuildInfo());
   });
 
   // relayer route

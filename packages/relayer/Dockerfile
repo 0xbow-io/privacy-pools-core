@@ -1,5 +1,6 @@
 FROM node:24.22.1
-ARG GIT_SHA="0000000"
+# Build provenance, served by GET /version; empty (-> null) when not passed.
+ARG GIT_SHA=""
 ARG BUILD_DATE=
 
 WORKDIR /build
