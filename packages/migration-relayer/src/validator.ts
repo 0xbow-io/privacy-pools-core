@@ -57,6 +57,16 @@ export const validateMigrationBatch = (
     throw new InvalidCalldata("could not decode aggregate3 calldata");
   }
 
+  // Same padding rule for the outer call: decoding ignores trailing bytes,
+  // and they would still cost calldata gas.
+  const outer = encodeFunctionData({
+    abi: AGGREGATE3_ABI,
+    functionName: "aggregate3",
+    args: [calls.map((c) => ({ ...c, target: c.target as `0x${string}` }))],
+  });
+  if (outer.toLowerCase() !== tx.callData.toLowerCase())
+    throw new InvalidCalldata("aggregate3 calldata is not canonical");
+
   if (calls.length === 0) throw new InvalidCalldata("batch has no calls");
   if (calls.length > maxCalls)
     throw new InvalidCalldata(`batch has more than ${maxCalls} calls`);
@@ -136,6 +146,26 @@ const WITHDRAW_ABI = [
           { name: "pB", type: "uint256[2][2]" },
           { name: "pC", type: "uint256[2]" },
           { name: "pubSignals", type: "uint256[8]" },
+        ],
+      },
+    ],
+  },
+] as const;
+
+const AGGREGATE3_ABI = [
+  {
+    type: "function",
+    name: "aggregate3",
+    stateMutability: "payable",
+    outputs: [],
+    inputs: [
+      {
+        name: "calls",
+        type: "tuple[]",
+        components: [
+          { name: "target", type: "address" },
+          { name: "allowFailure", type: "bool" },
+          { name: "callData", type: "bytes" },
         ],
       },
     ],

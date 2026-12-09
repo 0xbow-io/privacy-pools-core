@@ -182,3 +182,11 @@ describe("only the exact call the v1 site builds (gas padding)", () => {
     );
   });
 });
+
+describe("outer aggregate3 padding", () => {
+  it("refuses junk appended after the aggregate3 array", () => {
+    const padded =
+      `${batch([{ target: POOL, callData: withdrawCall() }])}${"00".repeat(8192)}` as `0x${string}`;
+    expect(() => ok(padded)).toThrow("aggregate3 calldata is not canonical");
+  });
+});
