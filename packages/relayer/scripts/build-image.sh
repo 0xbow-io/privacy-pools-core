@@ -23,19 +23,22 @@ for arg in "$@"; do
 done
 
 RELAYER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$RELAYER_DIR"
+REPO_ROOT="$(cd "$RELAYER_DIR/../.." && pwd)"
+# The image is built from the repository root (for the workspace yarn.lock).
+cd "$REPO_ROOT"
+# Everything the image is built from.
+INPUTS=(package.json yarn.lock packages/relayer)
 
 IMAGE_REPO="${IMAGE_REPO:-us-central1-docker.pkg.dev/boxwood-chassis-454014-j1/relayer/nightly}"
 PLATFORM="${PLATFORM:-linux/amd64}"
 
 SHA="$(git rev-parse HEAD)"
 TAG="$SHA"
-# Only the build context matters: the image is built from this directory.
-if [ -n "$(git status --porcelain -- .)" ]; then
+if [ -n "$(git status --porcelain -- "${INPUTS[@]}")" ]; then
   if [ "$ALLOW_DIRTY" -ne 1 ]; then
-    echo "error: uncommitted changes in $RELAYER_DIR; the image would not match $SHA." >&2
+    echo "error: uncommitted changes in the image inputs; the image would not match $SHA." >&2
     echo "       commit or stash them, or pass --allow-dirty." >&2
-    git status --short -- . >&2
+    git status --short -- "${INPUTS[@]}" >&2
     exit 1
   fi
   SHA="$SHA-dirty"
@@ -51,6 +54,7 @@ docker build \
   --platform "$PLATFORM" \
   --build-arg GIT_SHA="$SHA" \
   --build-arg BUILD_DATE="$BUILD_DATE" \
+  -f packages/relayer/Dockerfile \
   -t "$IMAGE" \
   .
 
