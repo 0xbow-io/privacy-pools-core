@@ -1,6 +1,7 @@
 import { createApp } from "./app.js";
 import { db } from "./providers/db.provider.js";
 import { createModuleLogger } from "./logger/index.js";
+import { startRetention } from "./retention.js";
 
 const logger = createModuleLogger(main);
 const port = 3000;
@@ -10,6 +11,7 @@ async function main() {
 
   await db.init();
   logger.info('Database initialized successfully');
+  startRetention(db);
   const app = await createApp();
 
   // Start the server

@@ -6,6 +6,7 @@ export enum ErrorCode {
   UNKNOWN = "UNKNOWN",
   INVALID_INPUT = "INVALID_INPUT",
   UNAUTHORIZED = "UNAUTHORIZED",
+  RATE_LIMITED = "RATE_LIMITED",
 
   // Withdrawal data assertions
   INVALID_DATA = "INVALID_DATA",
@@ -133,6 +134,24 @@ export class ValidationError extends RelayerError {
     );
   }
 
+}
+
+export class RateLimitError extends RelayerError {
+  constructor(
+    message: string,
+    code: ErrorCode = ErrorCode.RATE_LIMITED,
+    details?: Record<string, unknown>,
+  ) {
+    super(message, code, details);
+    this.name = this.constructor.name;
+  }
+
+  public static tooManyRequests(scope: string, retryAfterSec: number): RateLimitError {
+    return new RateLimitError("Too many requests, slow down", ErrorCode.RATE_LIMITED, {
+      scope,
+      retryAfterSec,
+    });
+  }
 }
 
 export class AuthError extends RelayerError {

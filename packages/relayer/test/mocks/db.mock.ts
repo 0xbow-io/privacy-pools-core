@@ -8,5 +8,6 @@ export function createDbMock() {
     updateFailedRequest: vi.fn(),
     recordRelayRevert: vi.fn(),
     countRelayReverts: vi.fn().mockResolvedValue(0),
+    pruneOlderThan: vi.fn().mockResolvedValue({ requests: 0, reverts: 0 }),
   };
 }

@@ -2,6 +2,7 @@ import bodyParser from "body-parser";
 import cors from "cors";
 import express, { Express, NextFunction, Request, Response } from "express";
 import { getBuildInfo } from "./buildInfo.js";
+import { rateLimits, resolveTrustProxy } from "./middlewares/rateLimit.js";
 import { RelayerConfig } from "./config/index.js";
 import { createModuleLogger } from "./logger/index.js";
 import { createAdminMiddleware, resolveAdminApiKey } from "./middlewares/admin/admin.middleware.js";
@@ -41,6 +42,8 @@ function corsOptions(allowedDomains: string[], corsAllowAll: boolean) {
 export async function createApp(): Promise<Express> {
   // Initialize the express app
   const app: Express = express();
+  // Client IPs (for rate limiting) come from X-Forwarded-For behind a proxy.
+  app.set("trust proxy", resolveTrustProxy());
 
   app.use(bodyParser.json());
   app.use(marshalResponseMiddleware);
@@ -70,7 +73,7 @@ export async function createApp(): Promise<Express> {
   // admin route: only mounted when ADMIN_API_KEY is set
   const adminApiKey = resolveAdminApiKey();
   if (adminApiKey) {
-    app.use("/admin", createAdminMiddleware(adminApiKey), adminRouter());
+    app.use("/admin", rateLimits.admin(), createAdminMiddleware(adminApiKey), adminRouter());
     logger.info("Admin API enabled");
   } else {
     logger.info("Admin API disabled: ADMIN_API_KEY is not set");

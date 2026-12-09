@@ -163,6 +163,12 @@ CREATE INDEX IF NOT EXISTS relay_reverts_lookup ON relay_reverts (chain_id, null
     );
   }
 
+  async pruneOlderThan(before: number): Promise<{ requests: number; reverts: number }> {
+    const requests = await this.db.run(`DELETE FROM requests WHERE timestamp < ?`, [before]);
+    const reverts = await this.db.run(`DELETE FROM relay_reverts WHERE timestamp < ?`, [before]);
+    return { requests: requests.changes ?? 0, reverts: reverts.changes ?? 0 };
+  }
+
   async countRelayReverts(chainId: number, nullifierHash: string, since: number): Promise<number> {
     const row = await this.db.get<{ count: number }>(
       `SELECT COUNT(*) AS count FROM relay_reverts WHERE chain_id = ? AND nullifier = ? AND timestamp >= ?`,

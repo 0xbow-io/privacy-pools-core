@@ -82,9 +82,11 @@ export class PrivacyPoolRelayer {
     const requestId = crypto.randomUUID();
     const timestamp = Date.now();
     let inFlightKey: string | undefined;
+    // Requests are stored only once their proof verifies: storing every
+    // unauthenticated body let anyone grow the database without limit.
+    let stored = false;
 
     try {
-      await this.db.createNewRequest(requestId, timestamp, req);
       inFlightKey = acquireInFlight(req, chainId);
       await this.assertBelowRevertLimit(req, chainId, timestamp);
       await this.validateWithdrawal(req, chainId);
@@ -95,6 +97,9 @@ export class PrivacyPoolRelayer {
       if (!isValidWithdrawalProof) {
         throw ZkError.invalidProof();
       }
+
+      await this.db.createNewRequest(requestId, timestamp, req);
+      stored = true;
 
       // We do early check, before relaying
       if (extraGas) {
@@ -134,7 +139,11 @@ export class PrivacyPoolRelayer {
         ? redactUrls(error.toPrettyString())
         : safeChainErrorMessage(error);
 
-      await this.db.updateFailedRequest(requestId, errorMessage);
+      if (stored) {
+        await this.db.updateFailedRequest(requestId, errorMessage);
+      } else {
+        logger.info("Relay request rejected before storage", { error: errorMessage });
+      }
       return {
         success: false,
         error: errorMessage,

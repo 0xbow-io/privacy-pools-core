@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response } from "express";
 import { RelayerError, WithdrawalValidationError, QuoterError } from "../exceptions/base.exception.js";
 import { RelayerMarshall } from "../types.js";
-import { AuthError, ConfigError, ValidationError } from "../exceptions/base.exception.js";
+import { AuthError, ConfigError, RateLimitError, ValidationError } from "../exceptions/base.exception.js";
 import { createModuleLogger } from "../logger/index.js";
 
 const logger = createModuleLogger(errorHandlerMiddleware);
@@ -43,7 +43,9 @@ export function errorHandlerMiddleware(
     
     const { message, code, details } = err;
     const errorResponse = { message, code, details }
-    if (err instanceof AuthError) {
+    if (err instanceof RateLimitError) {
+      res.status(429).json(errorResponse);
+    } else if (err instanceof AuthError) {
       res.status(401).json(errorResponse);
     } else if (err instanceof ConfigError) {
       res.status(400).json(errorResponse);

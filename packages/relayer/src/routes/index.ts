@@ -13,22 +13,26 @@ import {
 import { validateConfigDeleteMiddleware, validateConfigUpdateMiddleware } from "../middlewares/admin/config.middleware.js";
 import { configUpdateHandler } from "../handlers/admin/config.update.handler.js";
 import { configDeleteHandler } from "../handlers/admin/config.delete.handler.js";
+import { rateLimits } from "../middlewares/rateLimit.js";
 
 // Router setup
 export const relayerRouter = (): Router => {
   const router = Router();
 
   router.get("/details",
+    rateLimits.details(),
     validateDetailsMiddleware,
     (req, res, next) => relayerDetailsHandler(req as DetailsRequest, res, next)
   );
 
-  router.post("/request", 
+  router.post("/request",
+    rateLimits.relay(),
     validateRelayRequestMiddleware,
     relayRequestHandler
   );
 
-  router.post("/quote", 
+  router.post("/quote",
+    rateLimits.quote(),
     validateQuoteMiddleware,
     relayQuoteHandler
   );
