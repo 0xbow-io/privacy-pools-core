@@ -167,7 +167,8 @@ describe("relay responses never carry the RPC URL", () => {
     const result = await relayer.handleRequest(await payload(101n), CHAIN_ID);
     expect(result.success).toBe(false);
     expect(result.error).not.toContain(SECRET);
-    expect(result.error).toContain("Request exceeds defined limit.");
+    // A provider rate limit is reported as a retryable RPC outage.
+    expect(result.error).toContain("RPC_UNAVAILABLE");
     expect(JSON.stringify(relayer.dbMock.updateFailedRequest.mock.calls)).not.toContain(SECRET);
   });
 

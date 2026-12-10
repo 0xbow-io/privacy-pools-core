@@ -42,6 +42,10 @@ export enum ErrorCode {
   TRANSACTION_REVERTED = "TRANSACTION_REVERTED",
   TRANSACTION_NOT_INCLUDED = "TRANSACTION_NOT_INCLUDED",
   RELAY_FEE_NOT_RECEIVED = "RELAY_FEE_NOT_RECEIVED",
+  RELAYER_OUT_OF_FUNDS = "RELAYER_OUT_OF_FUNDS",
+  RELAYER_BUSY = "RELAYER_BUSY",
+  RPC_UNAVAILABLE = "RPC_UNAVAILABLE",
+  TRANSACTION_PENDING = "TRANSACTION_PENDING",
 
   // SDK error. Wrapper for sdk's native errors
   SDK_ERROR = "SDK_ERROR",
@@ -407,6 +411,41 @@ export class BlockchainError extends RelayerError {
   public static txNotIncluded(
     details?: Record<string, unknown> | string) {
     return new BlockchainError("Transaction was not included", ErrorCode.TRANSACTION_NOT_INCLUDED, details);
+  }
+
+  /** The relayer wallet can't pay for gas on this chain. Retry later or use another relayer. */
+  public static relayerOutOfFunds(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError(
+      "Relayer is temporarily out of funds on this chain",
+      ErrorCode.RELAYER_OUT_OF_FUNDS,
+      details,
+    );
+  }
+
+  /** Another relayer transaction took the nonce (concurrent sends). Safe to retry. */
+  public static relayerBusy(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError("Relayer is busy, retry in a few seconds", ErrorCode.RELAYER_BUSY, details);
+  }
+
+  /** The chain RPC failed or timed out before anything was sent. Safe to retry. */
+  public static rpcUnavailable(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError("Chain RPC is unavailable, retry later", ErrorCode.RPC_UNAVAILABLE, details);
+  }
+
+  /**
+   * The transaction was sent but its receipt did not arrive in time. It may
+   * still be mined: check the hash before retrying.
+   */
+  public static txPending(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError(
+      "Transaction was sent but not confirmed in time",
+      ErrorCode.TRANSACTION_PENDING,
+      details,
+    );
   }
 
   /** The relay receipt does not show the relay fee reaching the fee recipient. */

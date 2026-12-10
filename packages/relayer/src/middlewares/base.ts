@@ -58,11 +58,19 @@ export function errorHandlerMiddleware(
   }
 }
 
+/** Temporary conditions on the relayer's side: the client may retry or use another relayer. */
+const UNAVAILABLE_CODES: ReadonlySet<ErrorCode> = new Set([
+  ErrorCode.RELAYER_OUT_OF_FUNDS,
+  ErrorCode.RELAYER_BUSY,
+  ErrorCode.RPC_UNAVAILABLE,
+]);
+
 function errorStatus(err: RelayerError): number {
   if (err instanceof RateLimitError) return 429;
   if (err instanceof ForbiddenError) return 403;
   if (err instanceof AuthError) return 401;
   if (err instanceof WithdrawalValidationError) return 422;
+  if (UNAVAILABLE_CODES.has(err.code)) return 503;
   // ConfigError, ValidationError, QuoterError, SdkError and the base class.
   return 400;
 }

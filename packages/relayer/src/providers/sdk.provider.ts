@@ -13,7 +13,7 @@ import {
   WithdrawalProof,
   type Hash,
 } from "@0xbow/privacy-pools-core-sdk";
-import type { Account, Chain, Client, PublicActions, RpcSchema, Transport, WalletActions } from "viem";
+import type { Account, Chain, Client, ContractFunctionArgs, PublicActions, RpcSchema, Transport, WalletActions } from "viem";
 import { Address, createWalletClient, encodeFunctionData, Hex, http, publicActions, TransactionReceipt, WaitForTransactionReceiptTimeoutError } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { abi as EntrypointRelayAbi, assetConfigAbi } from "../abis/entrypoint.abi.js";
@@ -148,10 +148,11 @@ export class SdkProvider implements SdkProviderInterface {
 
     const call = {
       address: entrypointAddress,
-      abi: [EntrypointRelayAbi],
+      abi: EntrypointRelayAbi,
       functionName: "relay",
       account: signer.account,
-      args: [withdrawal, formattedProof, scope],
+      // formatProof yields hex strings; viem encodes them as uint256 at runtime.
+      args: [withdrawal, formattedProof, scope] as unknown as RelayArgs,
     } as const;
 
     // Simulate with the exact gas limit the transaction will carry. A recipient
@@ -175,7 +176,14 @@ export class SdkProvider implements SdkProviderInterface {
 
     const hash = await signer.writeContract({ ...request, gas: gasLimit });
 
-    const receipt = await signer.waitForTransactionReceipt({ hash });
+    let receipt: TransactionReceipt;
+    try {
+      receipt = await signer.waitForTransactionReceipt({ hash });
+    } catch (error) {
+      // Sent but unconfirmed: hand back the hash so the client can check it
+      // instead of retrying a withdrawal that may still land.
+      throw BlockchainError.txPending({ hash, message: safeChainErrorMessage(error) });
+    }
 
     return { hash, receipt };
 
@@ -325,6 +333,8 @@ export class SdkProvider implements SdkProviderInterface {
   }
 }
 
+
+type RelayArgs = ContractFunctionArgs<typeof EntrypointRelayAbi, "nonpayable", "relay">;
 
 export function formatProof(proof: WithdrawalProof) {
   return {

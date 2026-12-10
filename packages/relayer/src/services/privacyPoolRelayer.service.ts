@@ -18,7 +18,7 @@ import {
 import { db, sdkProvider, UniswapProvider, web3Provider } from "../providers/index.js";
 import { RelayerDatabase } from "../types/db.types.js";
 import { SdkProviderInterface } from "../types/sdk.types.js";
-import { decodeWithdrawalData, isNative, isViemError, parseSignals } from "../utils.js";
+import { decodeWithdrawalData, isNative, parseSignals } from "../utils.js";
 import { quoteService } from "./quote.service.js";
 import { Web3Provider } from "../providers/web3.provider.js";
 import { FeeCommitment } from "../interfaces/relayer/common.js";
@@ -29,6 +29,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { ChainId } from "../types.js";
 import { redactUrls, safeChainErrorMessage } from "../redact.js";
 import { createModuleLogger } from "../logger/index.js";
+import { classifyBroadcastError } from "../providers/broadcastErrors.js";
 
 /**
  * Nullifiers of requests currently being processed, keyed `${chainId}:${nullifierHash}`.
@@ -292,13 +293,25 @@ export class PrivacyPoolRelayer {
     try {
       result = await this.sdkProvider.broadcastWithdrawal(withdrawal, chainId);
     } catch (error) {
-      if (error instanceof RelayerError) {
-        throw error;
-      } else if (isViemError(error)) {
-        throw BlockchainError.txError(safeChainErrorMessage(error));
-      } else {
-        throw RelayerError.unknown("Something went wrong while broadcasting Tx");
+      const classified = classifyBroadcastError(error);
+      if (classified) {
+        if (!(error instanceof RelayerError)) {
+          logger.warn("Relay broadcast failed", {
+            chainId,
+            code: classified.code,
+            error_name: (error as Error)?.name,
+            error: safeChainErrorMessage(error),
+          });
+        }
+        throw classified;
       }
+      // A relayer bug, not a chain condition: never swallow it silently.
+      logger.error("Unexpected error while broadcasting relay", {
+        chainId,
+        error_name: (error as Error)?.name,
+        error: safeChainErrorMessage(error),
+      });
+      throw RelayerError.unknown("Something went wrong while broadcasting Tx");
     }
     // viem resolves waitForTransactionReceipt for reverted transactions too, so a
     // relay that passed simulation but reverted on-chain must be caught here.
