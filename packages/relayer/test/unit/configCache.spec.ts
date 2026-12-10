@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -55,6 +55,19 @@ describe("config cache", () => {
     for (let i = 0; i < 5; i++) {
       await config.fullConfig();
       await config.chain(31337 as never).signerPrivateKey();
+    }
+    expect(count(logs(), "Using default signer_private_key")).toBe(1);
+  });
+
+  it("doesn't reparse when only the file's metadata changes (secret volumes)", async () => {
+    const logs = captureLogs();
+    const config = new RelayerConfig();
+    await config.fullConfig();
+    for (let i = 1; i <= 3; i++) {
+      // Same content, new mtime; a rewrite with identical content also gets a new inode.
+      await utimes(path, new Date(), new Date(Date.now() + i * 1000));
+      await writeFileAtomic(path, await readFile(path, "utf8"));
+      await config.fullConfig();
     }
     expect(count(logs(), "Using default signer_private_key")).toBe(1);
   });

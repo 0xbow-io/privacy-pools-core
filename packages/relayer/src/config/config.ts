@@ -1,4 +1,4 @@
-import { access, readFile, stat } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { writeFileAtomic } from "../atomicWrite.js";
 import { resolve } from "node:path";
 
@@ -19,7 +19,7 @@ import { z } from "zod";
  * reads the config many times; re-reading and re-validating the file each time
  * cost CPU and logged the "Using default ..." warnings on every lookup.
  */
-const parsedConfigCache = new Map<string, { version: string; config: RawConfig }>();
+const parsedConfigCache = new Map<string, { content: string; config: RawConfig }>();
 
 /** Forgets cached configs (tests). */
 export function clearConfigCache(): void {
@@ -50,28 +50,28 @@ class ConfigReader {
   }
 
   async parseConfig(): Promise<RawConfig> {
-    let version: string;
     try {
-      // A new inode, size or mtime means a new file: atomic writes replace the
-      // inode, and secret mounts change when the secret is updated.
-      const stats = await stat(this.filePath);
-      version = `${stats.ino}:${stats.size}:${stats.mtimeMs}`;
+      await access(this.filePath);
     } catch {
       logger.warn("No config.json found for relayer.");
       throw ConfigError.default("No config.json found for relayer.");
     }
+    // Keyed on the file's content, not its metadata: Cloud Run's secret
+    // volumes don't keep a stable inode/mtime, so a stat-based check missed
+    // every time. Reading the small file is cheap; parsing, validating and the
+    // default-value warnings only happen when the content changes.
+    const content = await readFile(this.filePath, { encoding: "utf-8" });
 
     const cached = parsedConfigCache.get(this.filePath);
-    if (cached?.version === version) {
+    if (cached?.content === content) {
       // A copy: callers must not be able to change the cached config.
       return structuredClone(cached.config);
     }
 
-    const rawConfig = await this.readConfig();
     const config = zRawConfig
       .refine(c => { warnings(c); return true; })
-      .parse(rawConfig);
-    parsedConfigCache.set(this.filePath, { version, config });
+      .parse(JSON.parse(content));
+    parsedConfigCache.set(this.filePath, { content, config });
     return structuredClone(config);
   }
 
