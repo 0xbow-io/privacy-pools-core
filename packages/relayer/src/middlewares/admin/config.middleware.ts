@@ -17,7 +17,7 @@ export function validateConfigUpdateMiddleware(
     const messages: string[] = [];
     result.errors?.forEach((e) => {
       if (e?.message) {
-        messages.push(`${e?.path[0]!.toString()}: ${e.message}`);
+        messages.push(`${e.path.join(".") || "body"}: ${e.message}`);
       }
     });
     next(ValidationError.invalidQuerystring({ message: messages.join() }));
@@ -39,7 +39,7 @@ export function validateConfigDeleteMiddleware(
     const messages: string[] = [];
     result.errors?.forEach((e) => {
       if (e?.message) {
-        messages.push(`${e?.path[0]!.toString()}: ${e.message}`);
+        messages.push(`${e.path.join(".") || "body"}: ${e.message}`);
       }
     });
     next(ValidationError.invalidQuerystring({ message: messages.join() }));

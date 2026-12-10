@@ -91,15 +91,19 @@ export const zRawConfig = z
   })
   .strict();
 
+/**
+ * Fields the admin API may change. Where signed transactions go (rpc_url,
+ * private_tx_rpc_url, entrypoint_address) and the secrets are deliberately
+ * not here: those only change through the deployed config. Unknown fields are
+ * rejected instead of silently ignored.
+ */
 export const zUpdateChainConfig = z.object({
   chain_id: zChainId,
   chain_name: z.string().optional(),
-  rpc_url: z.string().url().optional(),
   max_gas_price: zNonNegativeBigInt.optional(),
-  entrypoint_address: zAddress.optional(),
   supported_assets: z.array(zAssetConfig).optional(),
   native_currency: zNativeCurrency.optional(),
-}).readonly();
+}).strict().readonly();
 
 export type UpdateConfigBody = z.infer<typeof zUpdateChainConfig>;
 

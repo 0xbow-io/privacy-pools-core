@@ -333,7 +333,7 @@ export class RelayerConfig {
    */
   async deleteConfig(values: DeleteConfigBody): Promise<SafeConfig> {
     const oldConfig = await this.fullConfig();
-    const result = { ...oldConfig };
+    const result = { ...oldConfig, chains: [...oldConfig.chains] };
 
     const chainIndex = result.chains.findIndex(chain => chain.chain_id === values.chain_id);
 
@@ -407,37 +407,38 @@ export class RelayerConfig {
     const timestamp = Number(new Date());
     const fullBackupFileName = `${timestamp}-${backupFileName}.json`;
     const backupPath = resolve(this.configBackupPath, fullBackupFileName);
-    await writeFileAtomic(backupPath, this.checkConfigVariables(config));
+    await writeFileAtomic(backupPath, this.checkConfigVariables(config, { stripSecrets: true }));
     logger.info(`Config backup saved to: ${backupPath}`);
   }
 
-  /** 
-   *  Checks if env secrets are set, and if they are inside a chain config, removes them.
-   * */
-  private checkConfigVariables(config: RawConfig): string {
-
-    const chainConfigToWrite: Partial<RawChainConfig>[] = [...config.chains];
-
-    // check which sensitive fields should be excluded due to env vars
+  /**
+   * Serializes a config for writing. Secrets that come from env vars are left
+   * out of the file. With stripSecrets (backups), signer keys are always left
+   * out, wherever they came from: backups must not multiply copies of the key.
+   * Works on a copy; the given config is not modified.
+   */
+  private checkConfigVariables(config: RawConfig, { stripSecrets = false } = {}): string {
     const envFeeReceiverAddress = process.env["FEE_RECIEVER_ADDRESS"];
     const envSignerPrivateKey = process.env["SIGNER_PRIVATE_KEY"];
 
-    // remove sensitive fields from config if env vars are set
-    config.chains.forEach((c, i) => {
-      const chainValue = chainConfigToWrite[i];
-      if (chainValue !== undefined) {
-        if (envFeeReceiverAddress === c.fee_receiver_address) {
-          delete chainValue.fee_receiver_address;
-        }
-        if (envSignerPrivateKey === c.signer_private_key) {
-          delete chainValue.signer_private_key;
-        }
+    const chains = config.chains.map((chain) => {
+      const copy: Partial<RawChainConfig> = { ...chain };
+      if (envFeeReceiverAddress !== undefined && envFeeReceiverAddress === chain.fee_receiver_address) {
+        delete copy.fee_receiver_address;
       }
+      if (stripSecrets || (envSignerPrivateKey !== undefined && envSignerPrivateKey === chain.signer_private_key)) {
+        delete copy.signer_private_key;
+      }
+      return copy;
     });
 
-    const configToWrite = { ...config, chains: chainConfigToWrite };
+    let defaults = config.defaults;
+    if (stripSecrets && defaults) {
+      const { signer_private_key: _key, ...rest } = defaults;
+      defaults = rest;
+    }
 
-    return JSONStringifyBigInt(configToWrite);
+    return JSONStringifyBigInt({ ...config, defaults, chains });
   }
 
   /**
@@ -502,7 +503,7 @@ export class RelayerConfig {
       throw new ConfigError("chain_id is required for config updates");
     }
 
-    const result = { ...existing };
+    const result = { ...existing, chains: [...existing.chains] };
     const chainIndex = result.chains.findIndex(chain => chain.chain_id === chain_id);
 
     if (chainIndex === -1) {
@@ -535,15 +536,25 @@ export class RelayerConfig {
           }
         });
         updatedChain.supported_assets = updatedAssets;
+      } else if (key === 'chain_name') {
+        updatedChain.chain_name = updates.chain_name!;
+      } else if (key === 'max_gas_price') {
+        updatedChain.max_gas_price = updates.max_gas_price;
+      } else if (key === 'native_currency') {
+        updatedChain.native_currency = updates.native_currency;
+      } else {
+        // The schema is strict, so this only fires if a field is added there
+        // without being handled here.
+        throw new ConfigError(`Config field ${String(key)} cannot be updated`);
       }
 
     }
 
-    logger.debug("parsing updated config", { ...updateBody, rpc_url: redactUrl(updateBody.rpc_url) });
+    logger.debug("parsing updated config", { chain_id, fields: Object.keys(updates) });
     const serializedChain = JSON.parse(JSONStringifyBigInt(updatedChain));
     const validatedChain = zRawChainConfig.parse(serializedChain);
     result.chains[chainIndex] = validatedChain;
-    logger.info("config successfully updated", { ...updateBody, rpc_url: redactUrl(updateBody.rpc_url) });
+    logger.info("config successfully updated", { chain_id: updateBody.chain_id, fields: Object.keys(updateBody) });
 
     return result;
   }
