@@ -40,6 +40,7 @@ export enum ErrorCode {
   CONTRACT_ERROR = "CONTRACT_ERROR",
   TRANSACTION_ERROR = "TRANSACTION_ERROR",
   TRANSACTION_REVERTED = "TRANSACTION_REVERTED",
+  TRANSACTION_NOT_INCLUDED = "TRANSACTION_NOT_INCLUDED",
   RELAY_FEE_NOT_RECEIVED = "RELAY_FEE_NOT_RECEIVED",
 
   // SDK error. Wrapper for sdk's native errors
@@ -397,6 +398,15 @@ export class BlockchainError extends RelayerError {
   public static txReverted(
     details?: Record<string, unknown> | string) {
     return new BlockchainError("Transaction reverted", ErrorCode.TRANSACTION_REVERTED, details);
+  }
+
+  /**
+   * A privately sent transaction was dropped instead of mined: the private
+   * RPC never includes a transaction that would revert.
+   */
+  public static txNotIncluded(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError("Transaction was not included", ErrorCode.TRANSACTION_NOT_INCLUDED, details);
   }
 
   /** The relay receipt does not show the relay fee reaching the fee recipient. */

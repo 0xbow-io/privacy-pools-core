@@ -220,6 +220,12 @@ class ChainConfig extends ConfigReader {
     return chainConfig.rpc_url;
   }
 
+  /** The revert-protected private RPC for relays on this chain, if configured. */
+  async private_tx_rpc_url(): Promise<string | undefined> {
+    const [_, chainConfig] = await this.config();
+    return chainConfig.private_tx_rpc_url;
+  }
+
   async chain_name(): Promise<string> {
     const [_, chainConfig] = await this.config();
     return chainConfig.chain_name;

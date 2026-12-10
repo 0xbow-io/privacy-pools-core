@@ -158,6 +158,19 @@ describe("handleRequest revert limit", () => {
     expect(broadcast).toHaveBeenCalledTimes(MAX_RELAY_REVERTS);
   });
 
+  it("counts a private-route drop toward the note's limit, with no swap", async () => {
+    const broadcast = vi.fn().mockRejectedValue(BlockchainError.txNotIncluded({ hash: TX_HASH }));
+    const relayer = new TestRelayer({ broadcastWithdrawal: broadcast }, database);
+    const swap = vi.spyOn(relayer as never, "swapForNativeAndFund" as never);
+    const request = await payload(78n);
+
+    const result = await relayer.handleRequest(request, CHAIN_ID);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain(ErrorCode.TRANSACTION_NOT_INCLUDED);
+    expect(await database.countRelayReverts(CHAIN_ID, "78", 0)).toBe(1);
+    expect(swap).not.toHaveBeenCalled();
+  });
+
   it("does not block other notes", async () => {
     const reverting = vi.fn().mockResolvedValue({ hash: TX_HASH, receipt: receipt("reverted") });
     const relayer = new TestRelayer({ broadcastWithdrawal: reverting }, database);

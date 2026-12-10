@@ -111,7 +111,12 @@ export class PrivacyPoolRelayer {
       try {
         response = await this.broadcastWithdrawal(req, chainId);
       } catch (error) {
-        if (error instanceof BlockchainError && error.code === ErrorCode.TRANSACTION_REVERTED) {
+        // A private-route drop is a revert that cost no gas; it still counts
+        // toward the note's limit so the same note can't be retried forever.
+        if (error instanceof BlockchainError && (
+          error.code === ErrorCode.TRANSACTION_REVERTED ||
+          error.code === ErrorCode.TRANSACTION_NOT_INCLUDED
+        )) {
           await this.recordRelayRevert(req, chainId);
         }
         throw error;

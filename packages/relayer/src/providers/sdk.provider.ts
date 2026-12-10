@@ -14,12 +14,14 @@ import {
   type Hash,
 } from "@0xbow/privacy-pools-core-sdk";
 import type { Account, Chain, Client, PublicActions, RpcSchema, Transport, WalletActions } from "viem";
-import { Address, createWalletClient, http, publicActions, TransactionReceipt } from "viem";
+import { Address, createWalletClient, encodeFunctionData, Hex, http, publicActions, TransactionReceipt, WaitForTransactionReceiptTimeoutError } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { abi as EntrypointRelayAbi, assetConfigAbi } from "../abis/entrypoint.abi.js";
 import { RelayerConfig } from "../config/index.js";
 import { web3Provider } from "./web3.provider.js";
-import { ConfigError, RelayerError, SdkError, WithdrawalValidationError } from "../exceptions/base.exception.js";
+import { BlockchainError, ConfigError, RelayerError, SdkError, WithdrawalValidationError } from "../exceptions/base.exception.js";
+import { createModuleLogger } from "../logger/index.js";
+import { privatePendingNonce, privateTxWaitMs } from "./privateTx.js";
 import { WithdrawalPayload } from "../interfaces/relayer/request.js";
 import { ChainId } from "../types.js";
 import { EntrypointAssetConfig } from "../types/sdk.types.js";
@@ -166,12 +168,72 @@ export class SdkProvider implements SdkProviderInterface {
 
     const { request } = await signer.simulateContract({ ...call, gas: gasLimit });
 
+    const privateRpcUrl = await config.private_tx_rpc_url();
+    if (privateRpcUrl !== undefined) {
+      return this.sendRelayPrivately(signer, privateRpcUrl, entrypointAddress, call.args, gasLimit);
+    }
+
     const hash = await signer.writeContract({ ...request, gas: gasLimit });
 
     const receipt = await signer.waitForTransactionReceipt({ hash });
 
     return { hash, receipt };
 
+  }
+
+  /**
+   * Sends a simulated relay through the revert-protected private RPC and waits
+   * for it. The RPC never includes a relay that would revert; after its
+   * blockRange it drops it, which is reported as TRANSACTION_NOT_INCLUDED.
+   * Reads (nonce fallback, receipts) still use the public RPC.
+   */
+  protected async sendRelayPrivately(
+    signer: WalletPublicClient,
+    privateRpcUrl: string,
+    entrypointAddress: Address,
+    args: readonly unknown[],
+    gasLimit: bigint,
+  ): Promise<{ hash: Hex; receipt: TransactionReceipt; }> {
+    const account = signer.account;
+    if (account?.type !== "local") {
+      throw ConfigError.default("The private relay route needs a local signer account");
+    }
+
+    // Public nodes can't see pending private transactions, so a second relay
+    // would reuse their nonce. The private RPC counts them in a signed query.
+    const publicNonce = await signer.getTransactionCount({ address: account.address, blockTag: "pending" });
+    let nonce = publicNonce;
+    try {
+      nonce = Math.max(publicNonce, await privatePendingNonce(privateRpcUrl, account));
+    } catch (error) {
+      createModuleLogger(this).warn("Private RPC nonce lookup failed; using the public pending nonce", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    const prepared = await signer.prepareTransactionRequest({
+      account,
+      chain: signer.chain,
+      to: entrypointAddress,
+      data: encodeFunctionData({ abi: EntrypointRelayAbi, functionName: "relay", args: args as never }),
+      gas: gasLimit,
+      nonce,
+    });
+    const serializedTransaction = await signer.signTransaction(prepared as never);
+
+    const privateClient = createWalletClient({ chain: signer.chain, transport: http(privateRpcUrl) });
+    const hash = await privateClient.sendRawTransaction({ serializedTransaction });
+
+    try {
+      const receipt = await signer.waitForTransactionReceipt({ hash, timeout: privateTxWaitMs(privateRpcUrl) });
+      return { hash, receipt };
+    } catch (error) {
+      if (!(error instanceof WaitForTransactionReceiptTimeoutError)) throw error;
+      // One last look before declaring it dropped.
+      const receipt = await signer.getTransactionReceipt({ hash }).catch(() => undefined);
+      if (receipt) return { hash, receipt };
+      throw BlockchainError.txNotIncluded({ hash });
+    }
   }
 
   /**

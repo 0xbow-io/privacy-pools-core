@@ -1,6 +1,7 @@
 import { z } from "zod";
 import path from "node:path";
 import { zAddress, zChainId, zNonNegativeBigInt, zPrivateKey } from "../schemes/shared.schemes.js";
+import { privateTxUrlProblem } from "../providers/privateTx.js";
 
 // Fee BPS validation schema
 export const zFeeBps = z
@@ -38,6 +39,17 @@ export const zVariableChainConfig = z.object({
   chain_id: zChainId,
   chain_name: z.string(),
   rpc_url: z.string().url(),
+  /**
+   * Optional revert-protected private RPC (e.g. Flashbots Protect on mainnet,
+   * `https://rpc.flashbots.net/fast?blockRange=10`). Relays sent through it
+   * are never included if they would revert, so a reverted relay costs no gas.
+   */
+  private_tx_rpc_url: z.string().url()
+    .superRefine((url, ctx) => {
+      const problem = privateTxUrlProblem(url);
+      if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `private_tx_rpc_url ${problem}` });
+    })
+    .optional(),
   max_gas_price: zNonNegativeBigInt.optional(),
   entrypoint_address: zAddress.optional(),
   supported_assets: z.array(zAssetConfig).optional(),
