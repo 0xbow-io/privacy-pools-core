@@ -1,7 +1,7 @@
 import { NextFunction, Response } from "express";
 import { Address } from "viem";
 import { RelayerConfig } from "../../config/index.js";
-import { RelayerError } from "../../exceptions/base.exception.js";
+import { ErrorCode, RelayerError } from "../../exceptions/base.exception.js";
 import { createModuleLogger } from "../../logger/index.js";
 import { DetailsRequest } from "../../middlewares/index.js";
 import { sdkProvider } from "../../providers/index.js";
@@ -36,8 +36,10 @@ const dynamicMinCache = new Map<string, { min: bigint | undefined; expiresAt: nu
  * 1/amount, so quoting a probe amount is enough to solve for the boundary:
  *   minAmount = probe * (probeFeeBPS - base) / (maxRelayFeeBPS - base)
  *
- * Returns undefined when the minimum cannot be computed (unregistered asset,
- * quote failure, no probe amount available, or no headroom under the cap).
+ * Returns undefined when the minimum cannot be computed (quote failure, RPC
+ * failure, no probe amount available, or no headroom under the cap). Throws
+ * ASSET_NOT_SUPPORTED when the asset has no pool on-chain; that answer is
+ * cached by sdkProvider.getAssetConfig.
  */
 async function dynamicMinWithdrawAmount(
   chainId: ChainId,
@@ -76,6 +78,9 @@ async function dynamicMinWithdrawAmount(
       min = DYNAMIC_MIN_PAD * ((probe * variableFeeBPS + headroomBPS - 1n) / headroomBPS);
     }
   } catch (error) {
+    if (error instanceof RelayerError && error.code === ErrorCode.ASSET_NOT_SUPPORTED) {
+      throw error;
+    }
     logger.warn("Failed to compute dynamic min withdraw amount", {
       chain_id: chainId,
       asset: assetAddress,
@@ -120,12 +125,24 @@ export async function relayerDetailsHandler(
     }
 
     const configuredMin = assetConfig!.min_withdraw_amount;
-    const dynamicMin = await dynamicMinWithdrawAmount(
-      chainId,
-      assetAddress,
-      assetConfig!.fee_bps,
-      configuredMin,
-    );
+    let dynamicMin: bigint | undefined;
+    try {
+      dynamicMin = await dynamicMinWithdrawAmount(
+        chainId,
+        assetAddress,
+        assetConfig!.fee_bps,
+        configuredMin,
+      );
+    } catch (e) {
+      // The config can list an asset that has no pool on-chain; /quote and
+      // /request refuse those, so /details must not advertise them either.
+      if (e instanceof RelayerError && e.code === ErrorCode.ASSET_NOT_SUPPORTED) {
+        return next(RelayerError.assetNotSupported({
+          message: `Asset ${assetAddress} has no pool on chain ${chainId}`
+        }));
+      }
+      throw e;
+    }
     const minWithdrawAmount = dynamicMin !== undefined && dynamicMin > configuredMin
       ? dynamicMin
       : configuredMin;

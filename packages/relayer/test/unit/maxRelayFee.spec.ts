@@ -146,6 +146,17 @@ describe("SdkProvider.getAssetConfig", () => {
     });
   });
 
+  it("caches the not-registered answer so repeat probes don't hit the RPC", async () => {
+    readContract.mockResolvedValue([ZERO, 0n, 0n, 0n]);
+    const provider = new SdkProvider();
+    for (let i = 0; i < 3; i++) {
+      await expect(provider.getAssetConfig(CHAIN_ID, ASSET)).rejects.toMatchObject({
+        code: ErrorCode.ASSET_NOT_SUPPORTED,
+      });
+    }
+    expect(readContract).toHaveBeenCalledTimes(1);
+  });
+
   it("wraps RPC failures in an SDK error and does not cache them", async () => {
     readContract.mockRejectedValueOnce(new Error("rpc down"));
     const provider = new SdkProvider();

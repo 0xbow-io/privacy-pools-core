@@ -63,7 +63,9 @@ const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 export class SdkProvider implements SdkProviderInterface {
   /** Instance of the PrivacyPoolSDK. */
   private sdk: PrivacyPoolSDK;
-  private assetConfigCache: Map<string, { config: EntrypointAssetConfig; fetchedAt: number; }>;
+  // `notRegistered` caches the negative answer too, so probing an asset with no
+  // pool (e.g. via /details) doesn't cost an RPC call every time.
+  private assetConfigCache: Map<string, { config?: EntrypointAssetConfig; notRegistered?: string; fetchedAt: number; }>;
 
   /**
    * Initializes a new instance of the SDK provider.
@@ -198,7 +200,10 @@ export class SdkProvider implements SdkProviderInterface {
     const cacheKey = `${chainId}:${assetAddress.toLowerCase()}`;
     const cached = this.assetConfigCache.get(cacheKey);
     if (cached && Date.now() - cached.fetchedAt < ASSET_CONFIG_CACHE_TTL_MS) {
-      return cached.config;
+      if (cached.notRegistered !== undefined) {
+        throw SdkError.assetNotRegistered(cached.notRegistered);
+      }
+      return cached.config!;
     }
 
     const chainConfig = new RelayerConfig().chain(chainId);
@@ -221,7 +226,9 @@ export class SdkProvider implements SdkProviderInterface {
     // An unregistered asset resolves to an all-zero config; surface it instead of
     // letting a maxRelayFeeBPS of 0 reject every fee downstream.
     if (pool === ZERO_ADDRESS) {
-      throw SdkError.assetNotRegistered(`Asset ${assetAddress} is not registered on Entrypoint ${entrypointAddress}`);
+      const details = `Asset ${assetAddress} is not registered on Entrypoint ${entrypointAddress}`;
+      this.assetConfigCache.set(cacheKey, { notRegistered: details, fetchedAt: Date.now() });
+      throw SdkError.assetNotRegistered(details);
     }
 
     const config: EntrypointAssetConfig = { pool, minimumDepositAmount, vettingFeeBPS, maxRelayFeeBPS };

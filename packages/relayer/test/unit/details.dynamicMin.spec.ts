@@ -4,6 +4,7 @@ vi.mock("../../src/services/privacyPoolRelayer.service.js");
 vi.mock("../../src/providers/web3.provider.js");
 
 import { Address } from "viem";
+import { ErrorCode, SdkError } from "../../src/exceptions/base.exception.js";
 import { relayerDetailsHandler } from "../../src/handlers/index.js";
 import { sdkProvider } from "../../src/providers/index.js";
 import { quoteService } from "../../src/services/index.js";
@@ -114,6 +115,15 @@ describe("relayerDetailsHandler dynamic minWithdrawAmount", () => {
     advance(2_000);
     await callDetails();
     expect(quote).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses an asset that is configured but has no pool on-chain", async () => {
+    vi.spyOn(sdkProvider, "getAssetConfig").mockRejectedValue(SdkError.assetNotRegistered("no pool"));
+    const probe = mockProbeFee(1500n);
+    const { minWithdrawAmount, next } = await callDetails();
+    expect(minWithdrawAmount).toBeUndefined();
+    expect(next.mock.calls[0]?.[0]).toMatchObject({ code: ErrorCode.ASSET_NOT_SUPPORTED });
+    expect(probe).not.toHaveBeenCalled();
   });
 
   it("falls back to the configured minimum when the pool config read fails", async () => {
