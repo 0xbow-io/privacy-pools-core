@@ -6,8 +6,9 @@
 #   --push         push the image after building
 #   --allow-dirty  build even with uncommitted changes (commit is suffixed "-dirty")
 #
-# Env overrides:
-#   IMAGE_REPO  default us-central1-docker.pkg.dev/boxwood-chassis-454014-j1/relayer/nightly
+# Env:
+#   IMAGE_REPO  image repo without tag, e.g. us-central1-docker.pkg.dev/<project>/relayer/nightly
+#               (required with --push; local builds default to local/privacy-pools-relayer)
 #   PLATFORM    default linux/amd64 (Cloud Run)
 set -euo pipefail
 
@@ -17,7 +18,7 @@ for arg in "$@"; do
   case "$arg" in
     --push) PUSH=1 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -29,7 +30,14 @@ cd "$REPO_ROOT"
 # Everything the image is built from.
 INPUTS=(package.json yarn.lock packages/relayer)
 
-IMAGE_REPO="${IMAGE_REPO:-us-central1-docker.pkg.dev/boxwood-chassis-454014-j1/relayer/nightly}"
+if [ -z "${IMAGE_REPO:-}" ]; then
+  if [ "$PUSH" -eq 1 ]; then
+    echo "error: set IMAGE_REPO to the registry repo to push to," >&2
+    echo "       e.g. IMAGE_REPO=us-central1-docker.pkg.dev/<project>/relayer/nightly" >&2
+    exit 2
+  fi
+  IMAGE_REPO="local/privacy-pools-relayer"
+fi
 PLATFORM="${PLATFORM:-linux/amd64}"
 
 SHA="$(git rev-parse HEAD)"
