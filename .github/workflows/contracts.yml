@@ -54,6 +54,8 @@ jobs:
   integration-tests:
     name: Integration Tests
     runs-on: ubuntu-latest
+    # Fork tests need the RPC secrets, which GitHub withholds from fork PRs.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
 
@@ -91,7 +93,8 @@ jobs:
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: nightly
+          # forge fmt style changes between releases; v0.3.0 matches the repo's formatting.
+          version: v0.3.0
 
       - name: Use Node.js
         uses: actions/setup-node@v4
@@ -171,6 +174,11 @@ jobs:
 
       - name: Filter directories
         run: lcov --remove lcov.info 'test/*' 'script/*' --output-file lcovNew.info --rc lcov_branch_coverage=1 --rc derive_function_end_line=0 --ignore-errors unused,inconsistent
+
+      # lcov 2.x fails on these by default, including inside the report action's
+      # own genhtml call (which still passes the deprecated lcov_branch_coverage).
+      - name: Relax lcov checks
+        run: printf 'ignore_errors = inconsistent,corrupt,deprecated\n' > ~/.lcovrc
 
       - name: Capture coverage output
         id: new-coverage
