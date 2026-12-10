@@ -8,7 +8,7 @@ import { createApp } from "../../src/app.js";
 import { ErrorCode, ZkError } from "../../src/exceptions/base.exception.js";
 import { WithdrawalPayload } from "../../src/interfaces/relayer/request.js";
 import { errorHandlerMiddleware } from "../../src/middlewares/base.js";
-import { createRateLimiter, envLimit, resolveTrustProxy } from "../../src/middlewares/rateLimit.js";
+import { classifyIp, createRateLimiter, envLimit, resetClientIpResolutionLog, resolveTrustProxy } from "../../src/middlewares/rateLimit.js";
 import { SqliteDatabase } from "../../src/providers/sqlite.provider.js";
 import { pruneDatabase, resolveRetentionDays } from "../../src/retention.js";
 import { PrivacyPoolRelayer } from "../../src/services/privacyPoolRelayer.service.js";
@@ -78,6 +78,101 @@ describe("createRateLimiter", () => {
     // At the 3-client cap the table was reset, so the first IP's window is gone:
     // memory stays bounded (at the cost of forgetting counts during a flood).
     expect((await request(app).get("/x").set("X-Forwarded-For", "198.51.100.0")).status).toBe(200);
+  });
+});
+
+function captureLogs(): () => string {
+  const output: string[] = [];
+  const capture = (chunk: unknown) => {
+    output.push(String(chunk));
+    return true;
+  };
+  const streams = console as unknown as { _stdout?: NodeJS.WriteStream; _stderr?: NodeJS.WriteStream };
+  for (const stream of [process.stdout, process.stderr, streams._stdout, streams._stderr]) {
+    if (stream) vi.spyOn(stream, "write").mockImplementation(capture as never);
+  }
+  return () => output.join("");
+}
+
+function summaries(logs: string): Record<string, number | string>[] {
+  return logs.split("\n").filter((l) => l.includes("Rate limit summary")).map((l) => JSON.parse(l));
+}
+
+describe("rate limit observability", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetClientIpResolutionLog();
+  });
+
+  it("logs a per-window summary of requests, 429s and clients", async () => {
+    let t = 0;
+    const app = limitedApp(2, () => t);
+    const logs = captureLogs();
+    const ip = (a: string) => ({ "X-Forwarded-For": a });
+    for (let i = 0; i < 4; i++) await request(app).get("/x").set(ip("203.0.113.1"));
+    await request(app).get("/x").set(ip("203.0.113.2"));
+
+    t = 60_000; // next window: the first request flushes the previous one
+    await request(app).get("/x").set(ip("203.0.113.3"));
+
+    const [summary] = summaries(logs());
+    expect(summary).toMatchObject({
+      scope: "test", limit: 2, requests: 5, rejected: 2, clients: 2, limited_clients: 1, busiest_client_share: 0.8,
+      level: "warn",
+    });
+  });
+
+  it("shows everyone sharing one bucket as busiest_client_share 1", async () => {
+    let t = 0;
+    const app = limitedApp(100, () => t);
+    const logs = captureLogs();
+    // A proxy that isn't trusted correctly: every user resolves to the same address.
+    for (let i = 0; i < 5; i++) await request(app).get("/x").set("X-Forwarded-For", "35.191.10.20");
+    t = 60_000;
+    await request(app).get("/x");
+    expect(summaries(logs())[0]).toMatchObject({ clients: 1, busiest_client_share: 1, rejected: 0, level: "info" });
+  });
+
+  it("warns once when the limiter keys on a Google front-end address", async () => {
+    const app = limitedApp(100, () => 0);
+    const logs = captureLogs();
+    await request(app).get("/x"); // no proxy header: says nothing, not logged
+    await request(app).get("/x").set("X-Forwarded-For", "203.0.113.7, 35.191.10.20");
+    await request(app).get("/x").set("X-Forwarded-For", "203.0.113.7, 35.191.10.20");
+    const out = logs();
+    expect(out.split("TRUST_PROXY").length - 1).toBe(1);
+    expect(out).toContain('"resolved_ip_kind":"google-front-end"');
+    expect(out).toContain('"x_forwarded_for_entries":2');
+  });
+
+  it("reports a public client IP as resolved correctly", async () => {
+    const app = limitedApp(100, () => 0);
+    const logs = captureLogs();
+    await request(app).get("/x").set("X-Forwarded-For", "203.0.113.7");
+    expect(logs()).toContain('"resolved_ip_kind":"public"');
+    expect(logs()).not.toContain("TRUST_PROXY");
+  });
+
+  it("never logs client addresses", async () => {
+    let t = 0;
+    const app = limitedApp(1, () => t);
+    const logs = captureLogs();
+    await request(app).get("/x").set("X-Forwarded-For", "198.51.100.23");
+    await request(app).get("/x").set("X-Forwarded-For", "198.51.100.23");
+    t = 60_000;
+    await request(app).get("/x").set("X-Forwarded-For", "198.51.100.24");
+    expect(logs()).not.toContain("198.51.100");
+  });
+
+  it("classifies addresses", () => {
+    expect(classifyIp("203.0.113.7")).toBe("public");
+    expect(classifyIp("::ffff:35.191.4.2")).toBe("google-front-end");
+    expect(classifyIp("130.211.1.9")).toBe("google-front-end");
+    expect(classifyIp("10.1.2.3")).toBe("private");
+    expect(classifyIp("169.254.1.1")).toBe("private");
+    expect(classifyIp("::1")).toBe("private");
+    expect(classifyIp("2001:db8::1")).toBe("public");
+    expect(classifyIp(undefined)).toBe("unknown");
   });
 });
 
