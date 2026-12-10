@@ -8,6 +8,7 @@ export enum ErrorCode {
   UNAUTHORIZED = "UNAUTHORIZED",
   RATE_LIMITED = "RATE_LIMITED",
   ORIGIN_NOT_ALLOWED = "ORIGIN_NOT_ALLOWED",
+  NOT_FOUND = "NOT_FOUND",
 
   // Withdrawal data assertions
   INVALID_DATA = "INVALID_DATA",

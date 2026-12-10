@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response } from "express";
-import { RelayerError, WithdrawalValidationError, QuoterError } from "../exceptions/base.exception.js";
+import { ErrorCode, RelayerError, WithdrawalValidationError } from "../exceptions/base.exception.js";
 import { RelayerMarshall } from "../types.js";
-import { AuthError, ConfigError, ForbiddenError, RateLimitError, ValidationError } from "../exceptions/base.exception.js";
+import { AuthError, ForbiddenError, RateLimitError } from "../exceptions/base.exception.js";
 import { createModuleLogger } from "../logger/index.js";
 
 const logger = createModuleLogger(errorHandlerMiddleware);
@@ -36,7 +36,7 @@ export function errorHandlerMiddleware(
   err: Error,
   _req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction, // Express needs four parameters to treat this as an error handler.
 ) {
   if (err instanceof RateLimitError) {
     // Already logged once per client and window by the limiter.
@@ -47,32 +47,22 @@ export function errorHandlerMiddleware(
   } else {
     logger.error(err);
   }
+  // Every error body has the same shape: { message, code, details? }.
   if (err instanceof RelayerError) {
-    
     const { message, code, details } = err;
-    const errorResponse = { message, code, details }
-    if (err instanceof RateLimitError) {
-      res.status(429).json(errorResponse);
-    } else if (err instanceof ForbiddenError) {
-      res.status(403).json(errorResponse);
-    } else if (err instanceof AuthError) {
-      res.status(401).json(errorResponse);
-    } else if (err instanceof ConfigError) {
-      res.status(400).json(errorResponse);
-    } else if (err instanceof ValidationError) {
-      res.status(400).json(errorResponse);
-    } else if (err instanceof WithdrawalValidationError) {
-      res.status(422).json(errorResponse);
-    } else if (err instanceof QuoterError) {
-      res.status(400).json(errorResponse);
-    } else {
-      // Handle other RelayerError types
-      res.status(400).json({ error: err.toJSON() });
-    }
+    res.status(errorStatus(err)).json({ message, code, details });
   } else {
-    res.status(500).json({ error: "Internal Server Error" });
+    res.status(500).json({ message: "Internal Server Error", code: ErrorCode.UNKNOWN });
   }
-  next();
+}
+
+function errorStatus(err: RelayerError): number {
+  if (err instanceof RateLimitError) return 429;
+  if (err instanceof ForbiddenError) return 403;
+  if (err instanceof AuthError) return 401;
+  if (err instanceof WithdrawalValidationError) return 422;
+  // ConfigError, ValidationError, QuoterError, SdkError and the base class.
+  return 400;
 }
 
 /**
@@ -92,5 +82,5 @@ export function notFoundMiddleware(
   // set as soon as a response starts; writableFinished only once it has been
   // flushed, so checking that sent a second response (ERR_HTTP_HEADERS_SENT).
   if (res.headersSent) return;
-  res.status(404).json({ error: "Route not found" });
+  res.status(404).json({ message: "Route not found", code: ErrorCode.NOT_FOUND });
 }

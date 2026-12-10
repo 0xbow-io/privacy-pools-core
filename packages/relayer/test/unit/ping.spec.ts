@@ -64,6 +64,6 @@ describe("notFoundMiddleware", () => {
     const app = await createApp();
     const response = await request(app).get("/no-such-route");
     expect(response.status).toBe(404);
-    expect(response.body).toEqual({ error: "Route not found" });
+    expect(response.body).toEqual({ message: "Route not found", code: "NOT_FOUND" });
   });
 });
