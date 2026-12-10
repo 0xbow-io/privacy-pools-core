@@ -1,4 +1,4 @@
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
 import { writeFileAtomic } from "../atomicWrite.js";
 import { resolve } from "node:path";
 
@@ -13,6 +13,18 @@ import { privateKeyToAccount } from "viem/accounts";
 import { createModuleLogger } from "../logger/index.js";
 import { z } from "zod";
 
+
+/**
+ * Parsed config per file, reused until the file changes. Every quote and relay
+ * reads the config many times; re-reading and re-validating the file each time
+ * cost CPU and logged the "Using default ..." warnings on every lookup.
+ */
+const parsedConfigCache = new Map<string, { version: string; config: RawConfig }>();
+
+/** Forgets cached configs (tests). */
+export function clearConfigCache(): void {
+  parsedConfigCache.clear();
+}
 
 class ConfigReader {
 
@@ -38,11 +50,29 @@ class ConfigReader {
   }
 
   async parseConfig(): Promise<RawConfig> {
+    let version: string;
+    try {
+      // A new inode, size or mtime means a new file: atomic writes replace the
+      // inode, and secret mounts change when the secret is updated.
+      const stats = await stat(this.filePath);
+      version = `${stats.ino}:${stats.size}:${stats.mtimeMs}`;
+    } catch {
+      logger.warn("No config.json found for relayer.");
+      throw ConfigError.default("No config.json found for relayer.");
+    }
+
+    const cached = parsedConfigCache.get(this.filePath);
+    if (cached?.version === version) {
+      // A copy: callers must not be able to change the cached config.
+      return structuredClone(cached.config);
+    }
+
     const rawConfig = await this.readConfig();
     const config = zRawConfig
       .refine(c => { warnings(c); return true; })
       .parse(rawConfig);
-    return config;
+    parsedConfigCache.set(this.filePath, { version, config });
+    return structuredClone(config);
   }
 
 
@@ -105,13 +135,13 @@ class ChainConfig extends ConfigReader {
     let chainFeeReceiver: Address;
     if (configFeeRecieverAddress) {
       chainFeeReceiver = configFeeRecieverAddress;
-      logger.info(`Using config fee_receiver_address for chain ${this.chainId}: ${configFeeRecieverAddress}`, logPayload(chainFeeReceiver));
+      logger.debug(`Using config fee_receiver_address for chain ${this.chainId}: ${configFeeRecieverAddress}`, logPayload(chainFeeReceiver));
     } else if (envFeeRecieverAddress) {
       chainFeeReceiver = getAddress(envFeeRecieverAddress);
-      logger.info(`Using ENV fee_receiver_address for chain ${this.chainId}: ${envFeeRecieverAddress}`, logPayload(chainFeeReceiver));
+      logger.debug(`Using ENV fee_receiver_address for chain ${this.chainId}: ${envFeeRecieverAddress}`, logPayload(chainFeeReceiver));
     } else if (defaultsFeeRecieverAddress) {
       chainFeeReceiver = defaultsFeeRecieverAddress;
-      logger.info(`Using default fee_receiver_address for chain ${this.chainId}: ${defaultsFeeRecieverAddress}`, logPayload(chainFeeReceiver));
+      logger.debug(`Using default fee_receiver_address for chain ${this.chainId}: ${defaultsFeeRecieverAddress}`, logPayload(chainFeeReceiver));
     } else {
       throw ConfigError.default(`fee_receiver_address for chain_id: ${this.chainId} not found in config, env, or defaults`);
     }
@@ -144,13 +174,13 @@ class ChainConfig extends ConfigReader {
     let chainSignerKey: PrivateKey;
     if (configSignerPrivateKey) {
       chainSignerKey = configSignerPrivateKey;
-      logger.info(`Using config signer_private_key for chain ${this.chainId}`, logPayload());
+      logger.debug(`Using config signer_private_key for chain ${this.chainId}`, logPayload());
     } else if (envSignerPrivateKey) {
       chainSignerKey = envSignerPrivateKey;
-      logger.info(`Using ENV signer_private_key for chain ${this.chainId}`, logPayload());
+      logger.debug(`Using ENV signer_private_key for chain ${this.chainId}`, logPayload());
     } else if (defaultsSignerPrivateKey) {
       chainSignerKey = defaultsSignerPrivateKey;
-      logger.info(`Using default signer_private_key for chain ${this.chainId}`, logPayload());
+      logger.debug(`Using default signer_private_key for chain ${this.chainId}`, logPayload());
     } else {
       throw ConfigError.default(`signer_private_key for chain_id: ${this.chainId} not found in config, env, or defaults`);
     }

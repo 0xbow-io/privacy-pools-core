@@ -68,7 +68,13 @@ export async function relayQuoteHandler(
         extraGas,
       });
     } catch (e) {
-      logger.error('Quote service error', { error: e, chainId, asset });
+      // Client mistakes (unknown asset, tiny amount) are warnings; only real
+      // failures should reach error-level alerting.
+      if (e instanceof QuoterError) {
+        logger.warn('Quote rejected', { code: e.code, chainId, asset });
+      } else {
+        logger.error('Quote service error', { error: e, chainId, asset });
+      }
       return next(e);
     }
 
