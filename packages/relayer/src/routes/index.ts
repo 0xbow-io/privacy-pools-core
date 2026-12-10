@@ -5,28 +5,51 @@ import {
   relayRequestHandler,
 } from "../handlers/index.js";
 import {
+    DetailsRequest,
   validateDetailsMiddleware,
   validateQuoteMiddleware,
   validateRelayRequestMiddleware
 } from "../middlewares/relayer/request.js";
+import { validateConfigDeleteMiddleware, validateConfigUpdateMiddleware } from "../middlewares/admin/config.middleware.js";
+import { configUpdateHandler } from "../handlers/admin/config.update.handler.js";
+import { configDeleteHandler } from "../handlers/admin/config.delete.handler.js";
+import { rateLimits } from "../middlewares/rateLimit.js";
 
 // Router setup
-const relayerRouter = Router();
+export const relayerRouter = (): Router => {
+  const router = Router();
 
-relayerRouter.get("/details", [
-  validateDetailsMiddleware,
-  relayerDetailsHandler
-]);
+  router.get("/details",
+    rateLimits.details(),
+    validateDetailsMiddleware,
+    (req, res, next) => relayerDetailsHandler(req as DetailsRequest, res, next)
+  );
 
-relayerRouter.post("/request", [
-  validateRelayRequestMiddleware,
-  relayRequestHandler,
-]);
+  router.post("/request",
+    rateLimits.relay(),
+    validateRelayRequestMiddleware,
+    relayRequestHandler
+  );
 
-relayerRouter.post("/quote", [
-  validateQuoteMiddleware,
-  relayQuoteHandler
-]);
+  router.post("/quote",
+    rateLimits.quote(),
+    validateQuoteMiddleware,
+    relayQuoteHandler
+  );
+  return router;
+}
 
+export const adminRouter = (): Router => {
+  const router = Router();
 
-export { relayerRouter };
+  router.patch("/config",
+    validateConfigUpdateMiddleware,
+    configUpdateHandler
+  );
+
+  router.delete("/config", 
+    validateConfigDeleteMiddleware,
+    configDeleteHandler
+  );
+  return router;
+};

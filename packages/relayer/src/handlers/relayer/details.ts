@@ -1,71 +1,168 @@
-import { NextFunction, Request, Response } from "express";
-import { DetailsMarshall } from "../../types.js";
-import { getAddress } from "viem/utils";
-import { Address } from "viem/accounts";
-import { CONFIG, getAssetConfig, getChainConfig } from "../../config/index.js";
-import { ValidationError } from "../../exceptions/base.exception.js";
+import { NextFunction, Response } from "express";
+import { Address } from "viem";
+import { RelayerConfig } from "../../config/index.js";
+import { ErrorCode, RelayerError } from "../../exceptions/base.exception.js";
+import { createModuleLogger } from "../../logger/index.js";
+import { DetailsRequest } from "../../middlewares/index.js";
+import { sdkProvider } from "../../providers/index.js";
+import { quoteService } from "../../services/index.js";
+import { ChainId, DetailsMarshall } from "../../types.js";
+import { isNative } from "../../utils.js";
+
+const logger = createModuleLogger(relayerDetailsHandler);
+
+/**
+ * The dynamic minimum is derived from the current gas price, which moves between
+ * the details call and the actual relay, so it is padded to stay a useful floor.
+ */
+const DYNAMIC_MIN_PAD = 2n;
+
+/** How long a computed dynamic minimum is served from cache. */
+const DYNAMIC_MIN_CACHE_TTL_MS = 60_000;
+
+/**
+ * How long a failed computation is remembered, so an outage of the RPC or the
+ * swap quoter doesn't turn every /details call into another slow failing probe.
+ */
+const DYNAMIC_MIN_FAILURE_TTL_MS = 15_000;
+
+const dynamicMinCache = new Map<string, { min: bigint | undefined; expiresAt: number; }>();
+
+/**
+ * Computes the smallest withdrawal amount whose relay fee fits under the pool's
+ * on-chain maxRelayFeeBPS at the current gas price, padded by DYNAMIC_MIN_PAD.
+ *
+ * The relay fee is baseFeeBPS plus a gas-cost component that scales with
+ * 1/amount, so quoting a probe amount is enough to solve for the boundary:
+ *   minAmount = probe * (probeFeeBPS - base) / (maxRelayFeeBPS - base)
+ *
+ * Returns undefined when the minimum cannot be computed (quote failure, RPC
+ * failure, no probe amount available, or no headroom under the cap). Throws
+ * ASSET_NOT_SUPPORTED when the asset has no pool on-chain; that answer is
+ * cached by sdkProvider.getAssetConfig.
+ */
+async function dynamicMinWithdrawAmount(
+  chainId: ChainId,
+  assetAddress: Address,
+  baseFeeBPS: bigint,
+  configuredMin: bigint,
+): Promise<bigint | undefined> {
+  const cacheKey = `${chainId}:${assetAddress.toLowerCase()}`;
+  const cached = dynamicMinCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.min;
+  }
+
+  let min: bigint | undefined;
+  try {
+    const { maxRelayFeeBPS, minimumDepositAmount } = await sdkProvider.getAssetConfig(chainId, assetAddress);
+    const headroomBPS = maxRelayFeeBPS - baseFeeBPS;
+
+    // ERC20 probes go through external swap quoters, which need a plausible
+    // trade size; fall back through configured min, on-chain minimum deposit,
+    // and (for native assets, where the quote is a no-op) a fixed 1 ETH probe.
+    let probe = configuredMin > 0n ? configuredMin : minimumDepositAmount;
+    if (probe === 0n && isNative(assetAddress)) {
+      probe = 10n ** 18n;
+    }
+
+    if (headroomBPS > 0n && probe > 0n) {
+      const { feeBPS: probeFeeBPS } = await quoteService.quoteFeeBPSNative({
+        chainId,
+        assetAddress,
+        amountIn: probe,
+        baseFeeBPS,
+        extraGas: false,
+      });
+      const variableFeeBPS = probeFeeBPS - baseFeeBPS;
+      min = DYNAMIC_MIN_PAD * ((probe * variableFeeBPS + headroomBPS - 1n) / headroomBPS);
+    }
+  } catch (error) {
+    if (error instanceof RelayerError && error.code === ErrorCode.ASSET_NOT_SUPPORTED) {
+      throw error;
+    }
+    logger.warn("Failed to compute dynamic min withdraw amount", {
+      chain_id: chainId,
+      asset: assetAddress,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    dynamicMinCache.set(cacheKey, { min: undefined, expiresAt: Date.now() + DYNAMIC_MIN_FAILURE_TTL_MS });
+    return undefined;
+  }
+
+  dynamicMinCache.set(cacheKey, { min, expiresAt: Date.now() + DYNAMIC_MIN_CACHE_TTL_MS });
+  return min;
+}
 
 /**
  * Handler for the relayer details endpoint.
  * Supports querying by chain ID and asset address.
  * Returns details about the fee structure for a specific asset on a specific chain.
- * 
+ *
  * @param {Request} req - The HTTP request.
  * @param {Response} res - The HTTP response.
  * @param {NextFunction} next - The next middleware function.
  */
-export function relayerDetailsHandler(
-  req: Request,
+export async function relayerDetailsHandler(
+  req: DetailsRequest,
   res: Response,
   next: NextFunction,
 ) {
-  // Get query parameters
-  const chainIdParam = req.query.chainId as string;
-  const assetAddressParam = req.query.assetAddress as string;
-
-  // Parse chain ID
-  const parsedChainId = parseInt(chainIdParam, 10);
-  if (isNaN(parsedChainId)) {
-    throw ValidationError.invalidInput({ message: "Invalid chain ID format" });
-  }
-  const chainId = parsedChainId;
-
-  // Validate asset address format
-  let normalizedAssetAddress: string;
   try {
-    normalizedAssetAddress = getAddress(assetAddressParam);
-  } catch {
-    throw ValidationError.invalidInput({ message: "Invalid asset address format" });
-  }
+    const chainId = req.parsedQuery.chainId;
+    const assetAddress = req.parsedQuery.assetAddress;
 
-  // Get chain configuration
-  const chainConfig = getChainConfig(chainId);
+    const chain = new RelayerConfig().chain(chainId);
 
-  // Get fee receiver address for this chain
-  const feeReceiverAddress = chainConfig.fee_receiver_address || CONFIG.defaults.fee_receiver_address;
+    const feeReceiverAddress = await chain.feeReceiverAddress();
 
-  // Get asset configuration  
-  const assetConfig = getAssetConfig(chainId, normalizedAssetAddress);
+    const [assetConfig, error] = await chain.assetConfig(assetAddress);
 
-  if (!assetConfig) {
-    throw ValidationError.invalidInput({
-      message: `Asset ${normalizedAssetAddress} not supported on chain ${chainId}`
-    });
-  }
+    if (error) {
+      return next(RelayerError.assetNotSupported({
+        message: `Asset ${assetAddress} for chain ${chainId} is not supported`
+      }));
+    }
 
-  // Return details for the specific asset
-  res.status(200).json(
-    res.locals.marshalResponse(
-      new DetailsMarshall({
-        feeBPS: assetConfig.fee_bps,
-        feeReceiverAddress: getAddress(feeReceiverAddress),
+    const configuredMin = assetConfig!.min_withdraw_amount;
+    let dynamicMin: bigint | undefined;
+    try {
+      dynamicMin = await dynamicMinWithdrawAmount(
         chainId,
-        maxGasPrice: chainConfig.max_gas_price,
-        assetAddress: normalizedAssetAddress as Address,
-        minWithdrawAmount: assetConfig.min_withdraw_amount
-      })
-    )
-  );
+        assetAddress,
+        assetConfig!.fee_bps,
+        configuredMin,
+      );
+    } catch (e) {
+      // The config can list an asset that has no pool on-chain; /quote and
+      // /request refuse those, so /details must not advertise them either.
+      if (e instanceof RelayerError && e.code === ErrorCode.ASSET_NOT_SUPPORTED) {
+        return next(RelayerError.assetNotSupported({
+          message: `Asset ${assetAddress} has no pool on chain ${chainId}`
+        }));
+      }
+      throw e;
+    }
+    const minWithdrawAmount = dynamicMin !== undefined && dynamicMin > configuredMin
+      ? dynamicMin
+      : configuredMin;
 
-  next();
+    res.status(200).json(
+      res.locals.marshalResponse(
+        new DetailsMarshall({
+          feeBPS: assetConfig!.fee_bps,
+          feeReceiverAddress,
+          chainId,
+          maxGasPrice: await chain.max_gas_price(),
+          assetAddress: assetAddress,
+          minWithdrawAmount
+        })
+      )
+    );
+
+    next();
+  } catch (error) {
+    logger.error("Details handler failed", { error });
+    next(error);
+  }
 }

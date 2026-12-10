@@ -1,15 +1,12 @@
 /**
  * Handles withdrawal requests within the Privacy Pool relayer.
  */
-import { Address, getAddress } from "viem";
-import {
-  getAssetConfig,
-  getEntrypointAddress,
-  getFeeReceiverAddress,
-  getSignerPrivateKey
-} from "../config/index.js";
+import { Address, erc20Abi, getAddress, parseEventLogs, TransactionReceipt } from "viem";
+import { RelayerConfig } from "../config/index.js";
 import {
   BlockchainError,
+  ConfigError,
+  ErrorCode,
   RelayerError,
   WithdrawalValidationError,
   ZkError,
@@ -18,17 +15,40 @@ import {
   RelayerResponse,
   WithdrawalPayload,
 } from "../interfaces/relayer/request.js";
-import { db, SdkProvider, UniswapProvider, web3Provider } from "../providers/index.js";
+import { db, sdkProvider, UniswapProvider, web3Provider } from "../providers/index.js";
 import { RelayerDatabase } from "../types/db.types.js";
 import { SdkProviderInterface } from "../types/sdk.types.js";
-import { decodeWithdrawalData, isFeeReceiverSameAsSigner, isNative, isViemError, parseSignals } from "../utils.js";
-import { quoteService } from "./index.js";
+import { decodeWithdrawalData, isNative, parseSignals } from "../utils.js";
+import { quoteService } from "./quote.service.js";
 import { Web3Provider } from "../providers/web3.provider.js";
 import { FeeCommitment } from "../interfaces/relayer/common.js";
 import { uniswapProvider } from "../providers/index.js";
 import { WRAPPED_NATIVE_TOKEN_ADDRESS } from "../providers/uniswap/constants.js";
 import { Withdrawal, WithdrawalProof } from "@0xbow/privacy-pools-core-sdk";
 import { privateKeyToAccount } from "viem/accounts";
+import { ChainId } from "../types.js";
+import { redactUrls, safeChainErrorMessage } from "../redact.js";
+import { createModuleLogger } from "../logger/index.js";
+import { classifyBroadcastError } from "../providers/broadcastErrors.js";
+
+/**
+ * Nullifiers of requests currently being processed, keyed `${chainId}:${nullifierHash}`.
+ *
+ * Two requests spending the same note can both pass simulation before either is
+ * mined; the second then reverts on-chain. Holding a lock for the whole request
+ * stops the duplicate before it is broadcast. Process-local: a relayer running as
+ * several instances needs a shared lock instead.
+ */
+const inFlightNullifiers = new Set<string>();
+
+/**
+ * A relay that passes simulation but reverts on-chain leaves the note unspent,
+ * so it could be resubmitted forever at the relayer's expense (e.g. a native
+ * recipient contract that reverts only on-chain). After this many reverts in
+ * the window, the note is refused until the window passes.
+ */
+export const MAX_RELAY_REVERTS = 2;
+export const RELAY_REVERT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Class representing the Privacy Pool Relayer, responsible for processing withdrawal requests.
@@ -47,7 +67,7 @@ export class PrivacyPoolRelayer {
    */
   constructor() {
     this.db = db;
-    this.sdkProvider = new SdkProvider();
+    this.sdkProvider = sdkProvider;
     this.web3Provider = web3Provider;
     this.uniswapProvider = uniswapProvider;
   }
@@ -59,12 +79,17 @@ export class PrivacyPoolRelayer {
    * @param {number} chainId - The chain ID to process the request on.
    * @returns {Promise<RelayerResponse>} - A promise resolving to the relayer response.
    */
-  async handleRequest(req: WithdrawalPayload, chainId: number): Promise<RelayerResponse> {
+  async handleRequest(req: WithdrawalPayload, chainId: ChainId): Promise<RelayerResponse> {
     const requestId = crypto.randomUUID();
     const timestamp = Date.now();
+    let inFlightKey: string | undefined;
+    // Requests are stored only once their proof verifies: storing every
+    // unauthenticated body let anyone grow the database without limit.
+    let stored = false;
 
     try {
-      await this.db.createNewRequest(requestId, timestamp, req);
+      inFlightKey = acquireInFlight(req, chainId);
+      await this.assertBelowRevertLimit(req, chainId, timestamp);
       await this.validateWithdrawal(req, chainId);
 
       const extraGas = req.feeCommitment?.extraGas ?? false;
@@ -74,72 +99,116 @@ export class PrivacyPoolRelayer {
         throw ZkError.invalidProof();
       }
 
+      await this.db.createNewRequest(requestId, timestamp, req);
+      stored = true;
+
       // We do early check, before relaying
       if (extraGas) {
         if (!WRAPPED_NATIVE_TOKEN_ADDRESS[chainId])
           throw RelayerError.unknown(`Missing wrapped native token for chain ${chainId}`);
       }
 
-      const response = await this.broadcastWithdrawal(req, chainId);
-      // const response = { hash: "0x" }
-
-      let txSwap;
-      if (extraGas) {
-        txSwap = await this.swapForNativeAndFund(req.scope, req.withdrawal, req.proof, chainId, response.hash);
+      let response: { hash: string; receipt: TransactionReceipt; };
+      try {
+        response = await this.broadcastWithdrawal(req, chainId);
+      } catch (error) {
+        // A private-route drop is a revert that cost no gas; it still counts
+        // toward the note's limit so the same note can't be retried forever.
+        if (error instanceof BlockchainError && (
+          error.code === ErrorCode.TRANSACTION_REVERTED ||
+          error.code === ErrorCode.TRANSACTION_NOT_INCLUDED
+        )) {
+          await this.recordRelayRevert(req, chainId);
+        }
+        throw error;
       }
 
-      await this.db.updateBroadcastedRequest(requestId, response.hash);
+      // From here the withdrawal is final on-chain. Nothing below may turn it
+      // into a failure response: the client would think its note is unspent
+      // and retry, and the stored request would lose the relay hash.
+      try {
+        await this.db.updateBroadcastedRequest(requestId, response.hash);
+      } catch (dbError) {
+        logger.error("Failed to record relayed request", { requestId, txHash: response.hash, error: dbError });
+      }
+
+      let txSwap: string | undefined;
+      let swapError: string | undefined;
+      if (extraGas) {
+        try {
+          txSwap = await this.swapForNativeAndFund(req.scope, req.withdrawal, req.proof, chainId, response.receipt);
+        } catch (error) {
+          swapError = error instanceof RelayerError
+            ? redactUrls(error.toPrettyString())
+            : safeChainErrorMessage(error);
+          logger.error("Extra-gas swap failed after a successful relay", {
+            requestId,
+            error_code: error instanceof RelayerError ? error.code : ErrorCode.UNKNOWN,
+          });
+        }
+      }
 
       return {
         success: true,
         txHash: response.hash,
         txSwap,
+        swapError,
         timestamp,
         requestId,
       };
     } catch (error) {
-      let errorMessage: string;
-      if (error instanceof RelayerError) {
-        errorMessage = error.toPrettyString();
+      // This message is returned to the client and stored: it must never carry
+      // raw viem error text, which embeds the RPC URL and its API key.
+      const errorMessage = error instanceof RelayerError
+        ? redactUrls(error.toPrettyString())
+        : safeChainErrorMessage(error);
+
+      if (stored) {
+        await this.db.updateFailedRequest(requestId, errorMessage);
       } else {
-        // TODO: we might want to remove all this section or refactor it for a cleaner web3 error parser into RelayerError types
-        try {
-          // Convert to string to handle both Error objects and other types
-          const errorStr = typeof error === 'object' ? JSON.stringify(error, (key, value) =>
-            typeof value === 'bigint' ? value.toString() : value) : String(error);
-
-          // Try to parse the error if it's JSON
-          const errorObj = JSON.parse(errorStr);
-
-          // Extract contract error message if available
-          if (errorObj.cause?.metaMessages && errorObj.cause.metaMessages.length > 0) {
-            // First message is usually the contract error
-            const contractError = errorObj.cause.metaMessages[0].trim();
-            errorMessage = contractError.startsWith('Error:')
-              ? contractError.substring(6).trim()
-              : contractError;
-          } else if (errorObj.shortMessage) {
-            errorMessage = errorObj.shortMessage;
-          } else {
-            errorMessage = "Unknown contract error";
-          }
-        } catch {
-          // If we can't parse the error, just use the string representation
-          errorMessage = String(error);
-        }
+        // Code only: messages and details can carry request data (nullifier, amounts).
+        logger.info("Relay request rejected before storage", {
+          error_code: error instanceof RelayerError ? error.code : ErrorCode.UNKNOWN,
+        });
       }
-
-      await this.db.updateFailedRequest(requestId, errorMessage);
       return {
         success: false,
         error: errorMessage,
         timestamp,
         requestId,
       };
+    } finally {
+      if (inFlightKey !== undefined) {
+        inFlightNullifiers.delete(inFlightKey);
+      }
     }
   }
 
-  async swapForNativeAndFund(scope: bigint, withdrawal: Withdrawal, proof: WithdrawalProof, chainId: number, relayTx: string) {
+  private async assertBelowRevertLimit(req: WithdrawalPayload, chainId: ChainId, now: number) {
+    const { existingNullifierHash } = parseSignals(req.proof.publicSignals);
+    const reverts = await this.db.countRelayReverts(
+      chainId,
+      existingNullifierHash.toString(),
+      now - RELAY_REVERT_WINDOW_MS,
+    );
+    if (reverts >= MAX_RELAY_REVERTS) {
+      throw WithdrawalValidationError.revertLimitReached(
+        `Nullifier ${existingNullifierHash.toString(16)} on chain ${chainId}: ${reverts} reverted relays in the last 24h`,
+      );
+    }
+  }
+
+  private async recordRelayRevert(req: WithdrawalPayload, chainId: ChainId) {
+    try {
+      const { existingNullifierHash } = parseSignals(req.proof.publicSignals);
+      await this.db.recordRelayRevert(chainId, existingNullifierHash.toString(), Date.now());
+    } catch (error) {
+      // Never let bookkeeping hide the revert itself.
+      logger.error("Failed to record relay revert", { chain_id: chainId, error });
+    }
+  }
+
+  async swapForNativeAndFund(scope: bigint, withdrawal: Withdrawal, proof: WithdrawalProof, chainId: ChainId, relayReceipt: TransactionReceipt) {
 
     const { assetAddress } = await this.sdkProvider.scopeData(scope, chainId);
     if (isNative(assetAddress)) {
@@ -147,21 +216,44 @@ export class PrivacyPoolRelayer {
       return;
     }
 
-    const relayReceipt = await web3Provider.client(chainId).waitForTransactionReceipt({ hash: relayTx as `0x${string}` });
+    // The swap pays out of the relayer's own token balance, so it must only run
+    // for a relay that succeeded. broadcastWithdrawal already rejects reverted
+    // receipts; check again here so no other caller can skip it.
+    if (relayReceipt.status !== "success") {
+      throw BlockchainError.txReverted({ hash: relayReceipt.transactionHash, step: "swapForNativeAndFund" });
+    }
     const { gasUsed: relayGasUsed, effectiveGasPrice: relayGasPrice } = relayReceipt;
 
-    const assetConfig = getAssetConfig(chainId, assetAddress);
-    const feeReceiver = getFeeReceiverAddress(chainId) as Address;
-    const { recipient, relayFeeBPS } = decodeWithdrawalData(withdrawal.data);
+
+    const chain = new RelayerConfig().chain(chainId);
+    const [ assetConfig, error ] = await chain.assetConfig(assetAddress);
+    if (error) {
+      throw ConfigError.default(error);
+    } 
+    const feeReceiver = await chain.feeReceiverAddress();
+    const entrypointAddress = await chain.entrypointAddress();
+    const { recipient, feeRecipient, relayFeeBPS } = decodeWithdrawalData(withdrawal.data);
     const withdrawnValue = parseSignals(proof.publicSignals).withdrawnValue;
     const gasPrice = await web3Provider.getGasPrice(chainId);
 
+    // Same formula as Entrypoint._deductFee: fee = withdrawn * relayFeeBPS / 10_000.
     const feeGross = withdrawnValue * relayFeeBPS / 10_000n;
-    const feeBase = withdrawnValue * assetConfig.fee_bps / 10_000n;
+    const feeBase = withdrawnValue * assetConfig!.fee_bps / 10_000n;
+
+    // Only swap fee tokens the relay actually delivered.
+    const feeReceived = relayFeeReceived(relayReceipt, assetAddress, entrypointAddress, feeRecipient);
+    if (feeReceived < feeGross) {
+      throw BlockchainError.relayFeeNotReceived({
+        hash: relayReceipt.transactionHash,
+        expected: feeGross.toString(),
+        received: feeReceived.toString(),
+      });
+    }
 
     const relayerGasRefundValue = gasPrice * quoteService.extraGasTxCost + relayGasPrice * relayGasUsed;
 
     const txHash = await this.uniswapProvider.swapExactInputForWeth({
+    // const txHash = await cowProvider.swapExactInputForWeth({ //TODO swaps are arbitrum for now 
       chainId,
       feeGross,
       feeBase,
@@ -172,7 +264,6 @@ export class PrivacyPoolRelayer {
     });
 
     return txHash;
-
   }
 
   /**
@@ -197,17 +288,37 @@ export class PrivacyPoolRelayer {
   protected async broadcastWithdrawal(
     withdrawal: WithdrawalPayload,
     chainId: number,
-  ): Promise<{ hash: string; }> {
+  ): Promise<{ hash: string; receipt: TransactionReceipt; }> {
+    let result: { hash: string; receipt: TransactionReceipt; };
     try {
-      return await this.sdkProvider.broadcastWithdrawal(withdrawal, chainId);
+      result = await this.sdkProvider.broadcastWithdrawal(withdrawal, chainId);
     } catch (error) {
-      if (isViemError(error)) {
-        const { metaMessages, shortMessage } = error;
-        throw BlockchainError.txError((metaMessages ? metaMessages[0] : undefined) || shortMessage);
-      } else {
-        throw RelayerError.unknown("Something went wrong while broadcasting Tx");
+      const classified = classifyBroadcastError(error);
+      if (classified) {
+        if (!(error instanceof RelayerError)) {
+          logger.warn("Relay broadcast failed", {
+            chainId,
+            code: classified.code,
+            error_name: (error as Error)?.name,
+            error: safeChainErrorMessage(error),
+          });
+        }
+        throw classified;
       }
+      // A relayer bug, not a chain condition: never swallow it silently.
+      logger.error("Unexpected error while broadcasting relay", {
+        chainId,
+        error_name: (error as Error)?.name,
+        error: safeChainErrorMessage(error),
+      });
+      throw RelayerError.unknown("Something went wrong while broadcasting Tx");
     }
+    // viem resolves waitForTransactionReceipt for reverted transactions too, so a
+    // relay that passed simulation but reverted on-chain must be caught here.
+    if (result.receipt.status !== "success") {
+      throw BlockchainError.txReverted({ hash: result.hash });
+    }
+    return result;
   }
 
   /**
@@ -218,11 +329,21 @@ export class PrivacyPoolRelayer {
    * @throws {WithdrawalValidationError} - If validation fails.
    * @throws {ValidationError} - If public signals are malformed.
    */
-  protected async validateWithdrawal(wp: WithdrawalPayload, chainId: number) {
-    const entrypointAddress = getEntrypointAddress(chainId);
-    const feeReceiverAddress = getFeeReceiverAddress(chainId);
-    const signerAddress = privateKeyToAccount(getSignerPrivateKey(chainId) as `0x${string}`).address;
+  protected async validateWithdrawal(wp: WithdrawalPayload, chainId: ChainId) {
+    const chain = new RelayerConfig().chain(chainId);
+    const [
+      entrypointAddress, 
+      feeReceiverAddress, 
+      signerPrivateKey, 
+    ] = await Promise.all([
 
+      chain.entrypointAddress(),
+      chain.feeReceiverAddress(),
+      chain.signerPrivateKey(),
+    ]);
+
+    const signerAddress = privateKeyToAccount(signerPrivateKey).address;
+    
     const extraGas = wp.feeCommitment?.extraGas ?? false;
 
     // If there's a fee commitment, then we use it's withdrawalData as source of truth to check against the proof.
@@ -236,9 +357,9 @@ export class PrivacyPoolRelayer {
     const { feeRecipient, relayFeeBPS } = decodeWithdrawalData(withdrawalData);
     const proofSignals = parseSignals(wp.proof.publicSignals);
 
-    if ((wp.feeCommitment !== undefined) && (wp.feeCommitment.amount > proofSignals.withdrawnValue)) {
+    if ((wp.feeCommitment !== undefined) && (wp.feeCommitment.amount !== proofSignals.withdrawnValue)) {
       throw WithdrawalValidationError.withdrawnValueTooSmall(
-        `WithdrawnValue too small: expected "${wp.feeCommitment.amount}", got "${proofSignals.withdrawnValue}".`,
+        `WithdrawnValue mismatch: expected "${wp.feeCommitment.amount}", got "${proofSignals.withdrawnValue}".`,
       );
     }
 
@@ -248,7 +369,7 @@ export class PrivacyPoolRelayer {
       );
     }
 
-    if (extraGas && !isFeeReceiverSameAsSigner(chainId)) {
+    if (extraGas && !await chain.isFeeReceiverSameAsSigner()) {
       if (getAddress(feeRecipient) !== getAddress(signerAddress)) {
         throw WithdrawalValidationError.feeReceiverMismatch(
           `Fee recipient with extraGas mismatch: expected "${signerAddress}", got "${feeRecipient}".`,
@@ -274,11 +395,26 @@ export class PrivacyPoolRelayer {
     const { assetAddress } = await this.sdkProvider.scopeData(wp.scope, chainId);
 
     // Get asset configuration for this chain and asset
-    const assetConfig = getAssetConfig(chainId, assetAddress);
+    const [assetConfig, error]  = await chain.assetConfig(assetAddress);
 
-    if (!assetConfig) {
-      throw WithdrawalValidationError.assetNotSupported(
-        `Asset ${assetAddress} is not supported on chain ${chainId}.`
+    if (error) {
+      throw WithdrawalValidationError.assetNotSupported(error);
+    }
+
+    // The Entrypoint reverts with RelayFeeGreaterThanMax past this bound; reject
+    // here instead of burning gas on a relay tx that cannot succeed.
+    let maxRelayFeeBPS: bigint;
+    try {
+      ({ maxRelayFeeBPS } = await this.sdkProvider.getAssetConfig(chainId, assetAddress));
+    } catch (e) {
+      if (e instanceof RelayerError && e.code === ErrorCode.ASSET_NOT_SUPPORTED) {
+        throw WithdrawalValidationError.assetNotSupported(e.details as string);
+      }
+      throw e;
+    }
+    if (relayFeeBPS > maxRelayFeeBPS) {
+      throw WithdrawalValidationError.feeTooHigh(
+        `Relay fee ${relayFeeBPS} BPS exceeds pool maximum ${maxRelayFeeBPS} BPS for asset ${assetAddress}`,
       );
     }
 
@@ -316,7 +452,7 @@ export class PrivacyPoolRelayer {
         chainId,
         amountIn: proofSignals.withdrawnValue,
         assetAddress,
-        baseFeeBPS: assetConfig.fee_bps,
+        baseFeeBPS: assetConfig!.fee_bps,
         extraGas
       });
 
@@ -328,9 +464,9 @@ export class PrivacyPoolRelayer {
 
     }
 
-    if (proofSignals.withdrawnValue < assetConfig.min_withdraw_amount) {
+    if (proofSignals.withdrawnValue < assetConfig!.min_withdraw_amount) {
       throw WithdrawalValidationError.withdrawnValueTooSmall(
-        `Withdrawn value too small: expected minimum "${assetConfig.min_withdraw_amount}", got "${proofSignals.withdrawnValue}".`,
+        `Withdrawn value too small: expected minimum "${assetConfig!.min_withdraw_amount}", got "${proofSignals.withdrawnValue}".`,
       );
     }
 
@@ -338,10 +474,46 @@ export class PrivacyPoolRelayer {
 
 }
 
+const logger = createModuleLogger(PrivacyPoolRelayer);
+
+/**
+ * Registers the request's nullifier as in flight; throws if it already is.
+ * @returns The key to release when the request finishes.
+ */
+function acquireInFlight(req: WithdrawalPayload, chainId: ChainId): string {
+  const { existingNullifierHash } = parseSignals(req.proof.publicSignals);
+  const key = `${chainId}:${existingNullifierHash.toString()}`;
+  if (inFlightNullifiers.has(key)) {
+    throw WithdrawalValidationError.requestInFlight(
+      `Nullifier ${existingNullifierHash.toString(16)} on chain ${chainId} is already being relayed`,
+    );
+  }
+  inFlightNullifiers.add(key);
+  return key;
+}
+
+/**
+ * Sums the ERC-20 `asset` transfers from the Entrypoint to `feeRecipient` in a relay receipt.
+ */
+export function relayFeeReceived(
+  receipt: TransactionReceipt,
+  asset: Address,
+  entrypoint: Address,
+  feeRecipient: Address,
+): bigint {
+  const transfers = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs });
+  return transfers
+    .filter((log) =>
+      getAddress(log.address) === getAddress(asset) &&
+      getAddress(log.args.from) === getAddress(entrypoint) &&
+      getAddress(log.args.to) === getAddress(feeRecipient))
+    .reduce((total, log) => total + log.args.value, 0n);
+}
+
 function commitmentExpired(feeCommitment: FeeCommitment): boolean {
   return feeCommitment.expiration < Number(new Date());
 }
 
-async function validFeeCommitment(chainId: number, feeCommitment: FeeCommitment): Promise<boolean> {
+async function validFeeCommitment(chainId: ChainId, feeCommitment: FeeCommitment): Promise<boolean> {
   return web3Provider.verifyRelayerCommitment(chainId, feeCommitment);
 }

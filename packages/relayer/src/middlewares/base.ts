@@ -1,8 +1,10 @@
 import { NextFunction, Request, Response } from "express";
-import { RelayerError, WithdrawalValidationError } from "../exceptions/base.exception.js";
+import { ErrorCode, RelayerError, WithdrawalValidationError } from "../exceptions/base.exception.js";
 import { RelayerMarshall } from "../types.js";
-import { ConfigError, ValidationError } from "../exceptions/base.exception.js";
+import { AuthError, ForbiddenError, RateLimitError } from "../exceptions/base.exception.js";
+import { createModuleLogger } from "../logger/index.js";
 
+const logger = createModuleLogger(errorHandlerMiddleware);
 /**
  * Middleware to attach a marshaller function to the response locals.
  * This function formats the response data in a standardized way.
@@ -34,25 +36,43 @@ export function errorHandlerMiddleware(
   err: Error,
   _req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction, // Express needs four parameters to treat this as an error handler.
 ) {
-  if (err instanceof RelayerError) {
-    const { message, code, details } = err;
-    const errorResponse = { message, code, details }
-    if (err instanceof ConfigError) {
-      res.status(400).json(errorResponse);
-    } else if (err instanceof ValidationError) {
-      res.status(400).json(errorResponse);
-    } else if (err instanceof WithdrawalValidationError) {
-      res.status(422).json(errorResponse);
-    } else {
-      // Handle other RelayerError types
-      res.status(400).json({ error: err.toJSON() });
-    }
+  if (err instanceof RateLimitError) {
+    // Already logged once per client and window by the limiter.
+  } else if (err instanceof RelayerError) {
+    // Client errors: their details echo the request (validation issues,
+    // nullifiers, amounts), so log the code and message only.
+    logger.warn("Request failed", { name: err.name, code: err.code, message: err.message });
   } else {
-    res.status(500).json({ error: "Internal Server Error" });
+    logger.error(err);
   }
-  next();
+  // Every error body has the same shape: { message, code, details? }, where
+  // details is always an object (a string becomes { message }).
+  if (err instanceof RelayerError) {
+    const { message, code } = err;
+    const details = typeof err.details === "string" ? { message: err.details } : err.details;
+    res.status(errorStatus(err)).json({ message, code, details });
+  } else {
+    res.status(500).json({ message: "Internal Server Error", code: ErrorCode.UNKNOWN });
+  }
+}
+
+/** Temporary conditions on the relayer's side: the client may retry or use another relayer. */
+const UNAVAILABLE_CODES: ReadonlySet<ErrorCode> = new Set([
+  ErrorCode.RELAYER_OUT_OF_FUNDS,
+  ErrorCode.RELAYER_BUSY,
+  ErrorCode.RPC_UNAVAILABLE,
+]);
+
+function errorStatus(err: RelayerError): number {
+  if (err instanceof RateLimitError) return 429;
+  if (err instanceof ForbiddenError) return 403;
+  if (err instanceof AuthError) return 401;
+  if (err instanceof WithdrawalValidationError) return 422;
+  if (UNAVAILABLE_CODES.has(err.code)) return 503;
+  // ConfigError, ValidationError, QuoterError, SdkError and the base class.
+  return 400;
 }
 
 /**
@@ -61,15 +81,16 @@ export function errorHandlerMiddleware(
  *
  * @param {Request} _req - Express request object (unused).
  * @param {Response} res - Express response object.
- * @param {NextFunction} next - Express next function.
+ * @param {NextFunction} _next - Express next function (unused: the chain ends here).
  */
 export function notFoundMiddleware(
   _req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ) {
-  if (!res.writableFinished) {
-    res.status(404).json({ error: "Route not found" });
-  }
-  next();
+  // Handlers that call next() after responding end up here. headersSent is
+  // set as soon as a response starts; writableFinished only once it has been
+  // flushed, so checking that sent a second response (ERR_HTTP_HEADERS_SENT).
+  if (res.headersSent) return;
+  res.status(404).json({ message: "Route not found", code: ErrorCode.NOT_FOUND });
 }

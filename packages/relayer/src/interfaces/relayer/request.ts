@@ -77,6 +77,11 @@ export interface RelayerResponse {
   txHash?: string;
   /** Optional transaction swap hash */
   txSwap?: string;
+  /**
+   * Set when the withdrawal relayed but the extra-gas swap didn't happen:
+   * the withdrawal stands, only the native-token top-up is missing.
+   */
+  swapError?: string;
   /** Optional error message */
   error?: string;
 }

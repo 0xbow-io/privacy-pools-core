@@ -1,19 +1,28 @@
 {
-  "fee_receiver_address": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
-  "provider_url": "http://0.0.0.0:8545",
-  "fee_bps": "1000",
-  "signer_private_key": "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
-  "sqlite_db_path": "/tmp/pp_relayer.sqlite",
-  "entrypoint_address": "0xa513e6e4b8f2a923d98304ec87f64353c4d5c853",
-  "chain": {
-    "name": "localhost",
-    "id": "31337"
+  "defaults": {
+    "fee_receiver_address": "0x1212121212121212121212121212121212121212",
+    "entrypoint_address": "0xe1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+    "signer_private_key": "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
   },
-  "withdraw_amounts": {
-    "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9": 100
-  },
+  "chains": [
+    {
+      "chain_id": 31337,
+      "chain_name": "localhost",
+      "rpc_url": "http://localhost:8545",
+      "max_gas_price": "5000000000",
+      "supported_assets": [
+        {
+          "asset_address": "0x1111111111111111111111111111111111111111",
+          "asset_name": "TEST",
+          "fee_bps": "1000",
+          "min_withdraw_amount": "200"
+        }
+      ]
+    }
+  ],
+  "sqlite_db_path": ":memory:",
   "allowed_domains": [
-        "http://your-domain.com",
-        "http://another-domain.com"
-  ]
+    "http://localhost:3000"
+  ],
+  "cors_allow_all": true
 }
