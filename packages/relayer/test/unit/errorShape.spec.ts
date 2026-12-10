@@ -51,7 +51,17 @@ describe("error response shape", () => {
     expect(body.code).toBe((err as RelayerError).code);
     expect(typeof body.message).toBe("string");
     expect(body).not.toHaveProperty("error");
+    if (body.details !== undefined) {
+      expect(typeof body.details).toBe("object");
+    }
     expect(next).not.toHaveBeenCalled();
+  });
+
+  it("wraps string details as { message } and keeps structured details as they are", () => {
+    expect(respond(QuoterError.assetNotSupported("no pool on chain 10")).body.details)
+      .toEqual({ message: "no pool on chain 10" });
+    expect(respond(QuoterError.feeExceedsPoolMax({ feeBPS: "1500", suggestedMinAmount: "1000" })).body.details)
+      .toEqual({ feeBPS: "1500", suggestedMinAmount: "1000" });
   });
 
   it("answers unexpected errors with 500 in the same shape, without internals", () => {
@@ -71,6 +81,7 @@ describe("error response shape", () => {
       expect(res.status).toBe(400);
       expect(res.body.code).toBe(ErrorCode.ASSET_NOT_SUPPORTED);
       expect(res.body).not.toHaveProperty("error");
+      expect(typeof res.body.details.message).toBe("string");
     }
   });
 

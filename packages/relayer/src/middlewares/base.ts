@@ -47,9 +47,11 @@ export function errorHandlerMiddleware(
   } else {
     logger.error(err);
   }
-  // Every error body has the same shape: { message, code, details? }.
+  // Every error body has the same shape: { message, code, details? }, where
+  // details is always an object (a string becomes { message }).
   if (err instanceof RelayerError) {
-    const { message, code, details } = err;
+    const { message, code } = err;
+    const details = typeof err.details === "string" ? { message: err.details } : err.details;
     res.status(errorStatus(err)).json({ message, code, details });
   } else {
     res.status(500).json({ message: "Internal Server Error", code: ErrorCode.UNKNOWN });
