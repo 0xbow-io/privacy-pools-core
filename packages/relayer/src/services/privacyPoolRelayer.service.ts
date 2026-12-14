@@ -1,7 +1,7 @@
 /**
  * Handles withdrawal requests within the Privacy Pool relayer.
  */
-import { Address, erc20Abi, getAddress, parseEventLogs, TransactionReceipt } from "viem";
+import { Address, erc20Abi, getAddress, Hex, parseEventLogs, TransactionReceipt } from "viem";
 import { RelayerConfig } from "../config/index.js";
 import {
   BlockchainError,
@@ -30,6 +30,7 @@ import { ChainId } from "../types.js";
 import { redactUrls, safeChainErrorMessage } from "../redact.js";
 import { createModuleLogger } from "../logger/index.js";
 import { classifyBroadcastError } from "../providers/broadcastErrors.js";
+import { decodeStealthWithdrawalData, stealthDataProblem } from "../stealth.js";
 
 /**
  * Nullifiers of requests currently being processed, keyed `${chainId}:${nullifierHash}`.
@@ -132,6 +133,18 @@ export class PrivacyPoolRelayer {
         logger.error("Failed to record relayed request", { requestId, txHash: response.hash, error: dbError });
       }
 
+      // Stealth withdrawals relayed without the periphery get their ERC-5564 announcement here.
+      // Same rule as the swap below: a failed announcement must not turn a final withdrawal into a failure.
+      let txAnnounce: string | undefined;
+      try {
+        txAnnounce = await this.announceIfStealth(req, chainId, response);
+      } catch (error) {
+        logger.error("Stealth announcement failed after a successful relay", {
+          requestId,
+          error: safeChainErrorMessage(error),
+        });
+      }
+
       let txSwap: string | undefined;
       let swapError: string | undefined;
       if (extraGas) {
@@ -152,6 +165,7 @@ export class PrivacyPoolRelayer {
         success: true,
         txHash: response.hash,
         txSwap,
+        txAnnounce,
         swapError,
         timestamp,
         requestId,
@@ -288,10 +302,20 @@ export class PrivacyPoolRelayer {
   protected async broadcastWithdrawal(
     withdrawal: WithdrawalPayload,
     chainId: number,
-  ): Promise<{ hash: string; receipt: TransactionReceipt; }> {
-    let result: { hash: string; receipt: TransactionReceipt; };
+  ): Promise<{ hash: string; receipt: TransactionReceipt; announced?: boolean; }> {
+    let result: { hash: string; receipt: TransactionReceipt; announced?: boolean; };
     try {
-      result = await this.sdkProvider.broadcastWithdrawal(withdrawal, chainId);
+      const stealthRelayer = decodeStealthWithdrawalData(withdrawal.withdrawal.data as Hex)
+        ? await new RelayerConfig().chain(chainId as ChainId).stealthRelayerAddress()
+        : undefined;
+      if (stealthRelayer) {
+        const relayed = await this.web3Provider.relayAndAnnounce(
+          chainId as ChainId, stealthRelayer as Hex, withdrawal.withdrawal, withdrawal.proof, withdrawal.scope,
+        );
+        result = { ...relayed, announced: true };
+      } else {
+        result = await this.sdkProvider.broadcastWithdrawal(withdrawal, chainId);
+      }
     } catch (error) {
       const classified = classifyBroadcastError(error);
       if (classified) {
@@ -319,6 +343,23 @@ export class PrivacyPoolRelayer {
       throw BlockchainError.txReverted({ hash: result.hash });
     }
     return result;
+  }
+
+  /**
+   * Stealth withdrawals without the periphery: once the relay tx is mined, announce through the ERC-5564
+   * Announcer from the relayer signer. Not atomic: if this second tx fails, the funds are already at the
+   * stealth address and the announcement can be re-sent by anyone from the public calldata.
+   */
+  protected async announceIfStealth(
+    req: WithdrawalPayload,
+    chainId: ChainId,
+    relay: { hash: string; announced?: boolean },
+  ): Promise<string | undefined> {
+    const stealth = decodeStealthWithdrawalData(req.withdrawal.data as Hex);
+    if (!stealth || relay.announced) return undefined;
+    const announcer = await new RelayerConfig().chain(chainId).announcerAddress();
+    const { hash } = await this.web3Provider.announce(chainId, announcer as Hex, stealth.recipient, stealth.announcement);
+    return hash;
   }
 
   /**
@@ -393,6 +434,19 @@ export class PrivacyPoolRelayer {
     }
 
     const { assetAddress } = await this.sdkProvider.scopeData(wp.scope, chainId);
+
+    let stealth;
+    try {
+      stealth = decodeStealthWithdrawalData(withdrawalData);
+    } catch {
+      throw WithdrawalValidationError.invalidWithdrawalAbi({ name: "StealthData", message: "stealth announcement does not decode" });
+    }
+    if (stealth) {
+      const problem = stealthDataProblem(stealth, { asset: assetAddress, withdrawnValue: proofSignals.withdrawnValue });
+      if (problem) {
+        throw WithdrawalValidationError.invalidWithdrawalAbi({ name: "StealthData", message: problem });
+      }
+    }
 
     // Get asset configuration for this chain and asset
     const [assetConfig, error]  = await chain.assetConfig(assetAddress);

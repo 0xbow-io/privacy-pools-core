@@ -1,9 +1,11 @@
-import { createPublicClient, createWalletClient, http, PublicClient, verifyTypedData, WalletClient } from "viem";
+import { createPublicClient, createWalletClient, Hex, http, PublicClient, TransactionReceipt, verifyTypedData, WalletClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { RelayerConfig } from "../config/index.js";
 import { FeeCommitment } from "../interfaces/relayer/common.js";
 import { ChainId } from "../types.js";
 import { createChainObjectFromBrandedChainId } from "../utils.js";
+import { Erc5564AnnouncerAbi, formatWithdrawProof, StealthAnnouncement, StealthRelayerAbi } from "../stealth.js";
+import { Withdrawal, WithdrawalProof } from "@0xbow/privacy-pools-core-sdk";
 
 interface IWeb3Provider {
   client(chainId: ChainId): Promise<PublicClient>;
@@ -107,6 +109,46 @@ export class Web3Provider implements IWeb3Provider {
       },
       signature: signedRelayerCommitment
     });
+  }
+
+
+  /**
+   * Stealth path, one tx: relay through the StealthRelayer periphery, which announces in the same tx.
+   */
+  async relayAndAnnounce(
+    chainId: ChainId,
+    stealthRelayer: Hex,
+    withdrawal: Withdrawal,
+    proof: WithdrawalProof,
+    scope: bigint,
+  ): Promise<{ hash: Hex; receipt: TransactionReceipt }> {
+    const [signer, client] = await Promise.all([this.signer(chainId), this.client(chainId)]);
+    const { request } = await client.simulateContract({
+      address: stealthRelayer,
+      abi: StealthRelayerAbi,
+      functionName: "relayAndAnnounce",
+      account: signer.account!,
+      args: [withdrawal as { processooor: Hex; data: Hex }, formatWithdrawProof(proof as never), scope],
+    });
+    const hash = await signer.writeContract(request);
+    const receipt = await client.waitForTransactionReceipt({ hash });
+    return { hash, receipt };
+  }
+
+  /**
+   * Stealth path, two txs: announce a withdrawal that was already relayed through the Entrypoint.
+   */
+  async announce(chainId: ChainId, announcer: Hex, stealthAddress: Hex, a: StealthAnnouncement): Promise<{ hash: Hex }> {
+    const [signer, client] = await Promise.all([this.signer(chainId), this.client(chainId)]);
+    const { request } = await client.simulateContract({
+      address: announcer,
+      abi: Erc5564AnnouncerAbi,
+      functionName: "announce",
+      account: signer.account!,
+      args: [a.schemeId, stealthAddress, a.ephemeralPubKey, a.metadata],
+    });
+    const hash = await signer.writeContract(request);
+    return { hash };
   }
 
 }

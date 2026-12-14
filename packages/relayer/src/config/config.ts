@@ -1,4 +1,5 @@
 import { access, readFile } from "node:fs/promises";
+import { ERC5564_ANNOUNCER } from "../stealth.js";
 import { writeFileAtomic } from "../atomicWrite.js";
 import { resolve } from "node:path";
 
@@ -200,6 +201,26 @@ class ChainConfig extends ConfigReader {
       throw ConfigError.default(`entrypoint_address for chain_id: ${this.chainId} not found`);
     }
     return entrypointAddress;
+  }
+
+  /**
+   * Gets the optional StealthRelayer periphery address. If set, stealth withdrawals are relayed and announced in one tx.
+   *
+   * @returns {Address | undefined} The periphery address, if configured
+   */
+  async stealthRelayerAddress(): Promise<Address | undefined> {
+    const [, chainConfig] = await this.config();
+    return chainConfig.stealth_relayer_address;
+  }
+
+  /**
+   * Gets the ERC-5564 Announcer address (canonical singleton unless overridden).
+   *
+   * @returns {Address} The announcer address
+   */
+  async announcerAddress(): Promise<Address> {
+    const [, chainConfig] = await this.config();
+    return chainConfig.erc5564_announcer_address ?? ERC5564_ANNOUNCER;
   }
 
   async isFeeReceiverSameAsSigner(): Promise<boolean> {

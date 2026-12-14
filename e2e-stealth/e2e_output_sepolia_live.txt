@@ -1,0 +1,60 @@
+  tx 1: https://sepolia.etherscan.io/tx/0x2dec17bf51a27c1b95e1782561b6f9d54620e7e12c53410460bead536ff75edb
+* contracts: Entrypoint 0xC4c33634A332034d25f23A6Fb74eebd6A790a64A, ETH pool 0x72C4A3a906066BF711365cE955B6246D539c4a80, token pool 0x902B1387A45b6efDEBCD494a7DBc808b3cc05d34, StealthRelayer 0xce58Cbf306604C7879725E148e1DE521D94451E5, token 0xab1cbD10657E32f45cfc67C345b149928bF013b2, PermitSweeper 0x1d0Bc2398a6cFc10d98033c79599E5Bad32dC1Bd, Announcer 0x55649E01B5Df198D18D95b5cc5051630cfD45564, ERC-6538 0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538 (canonical Sepolia deployments)
+  tx 2: https://sepolia.etherscan.io/tx/0xac9bc16e76dd70281d7fc56297912ce1ad0a6944587d49f3ae0902b4b5ca4cc3
+  tx 3: https://sepolia.etherscan.io/tx/0xb2a1576ae01b09e88ed78a1fd0d461472878d6234e1c7f8e253b33fefc411b5a
+  tx 4: https://sepolia.etherscan.io/tx/0xb812890495eb5035a62a8c289d5f355c82ddfed4d918953ee34f053d868326b5
+* receiver registered (scheme 1): 0xe3c0568aa8d086Fae71dEd84dE727fDA2a7cf473 -> st:eth:0x03d78a67984358c5...
+  tx 5: https://sepolia.etherscan.io/tx/0x6895e75369d1a5578d9117f2f5735fc093bb6c765eb12bd2fd917115697cfa9b
+* receiver registered (scheme 3, ERC-8441): 0x9d4E81dF64D24819Dd14Ec4aF34d1B1baB923111, 1250 byte meta-address, registerKeys gas 4563557
+  tx 6: https://sepolia.etherscan.io/tx/0xda812480d6cab0a166a21477eabc860d46c1dee29de269d2dc5194a75cf27e6d
+  tx 7: https://sepolia.etherscan.io/tx/0x45d323feec52130e1b573a84afa4a911afe91c31db73441492b1a5272946487c
+  tx 8: https://sepolia.etherscan.io/tx/0x9a29e038ca99cdf5ed5dc4d5ba40e0e19044ca9822c75bfbc41de809409395b0
+  tx 9: https://sepolia.etherscan.io/tx/0xbdd18e360a73203e3893ea0b453fb2dda9260a35fd8f7d5bb32a2462f39a75af
+  tx 10: https://sepolia.etherscan.io/tx/0x2addd136f4dd69474180f6de3b0aa4b1e72f6a89006e17b90733b052ba5836ee
+  tx 11: https://sepolia.etherscan.io/tx/0x6511fa596dea216c73cb73c5ce44888a90e11069941bb8467902611dd189aef0
+* deposits: 10000000000000000 + 5000000000000000 wei ETH and 1000 USD Test into the pools as Poseidon commitments, local state trees match on-chain roots, ASP root over the three labels set
+* real proof (eth): snarkjs Groth16 in 3157 ms, verified off-chain, context = hash of the stealth withdrawal
+* wallet (ETH): one-time address 0x905aa4eFB180127c5b7c33B4fAc63B0c729ba228, announcement bound into the proof context
+* relayer swaps the ephemeral key: reverted (the forge test pins it to ContextMismatch)
+* relayer swaps the recipient and forges the context signal: reverted by the Groth16 verifier (forge test pins it to InvalidProof)
+  tx 12: https://sepolia.etherscan.io/tx/0xc3e1ed0a489ce224ca7540c9bc5131d36c05bbbf51b1b477abf475615b35be92
+* relayed + announced in 1 tx: gas 1065061 (incl. on-chain Groth16 verify), 1 announcement, stealth ETH 1980000000000000, nullifier spent true
+* real proof (tok): snarkjs Groth16 in 1316 ms, verified off-chain, context = hash of the stealth withdrawal
+* wallet (ERC-20): one-time address 0xB84Fee46250C70A6dF24e1E3Ae61Ef59B5dBd26c
+  tx 13: https://sepolia.etherscan.io/tx/0x1df612e82f3964f7e9b08cf1d4b200a254be26cd746cd8468dfabcf8fcf41b6d
+  tx 14: https://sepolia.etherscan.io/tx/0x26fa874528a5e72b3ea9b9f5694e3c7a81496532bcde9af33369acd90fb1b323
+* relayed then announced (2 txs): gas 1064691 + 35736, stealth USD 247500000000000000000, stealth ETH 0
+* real proof (pq): snarkjs Groth16 in 1363 ms, verified off-chain, context = hash of the stealth withdrawal
+* wallet (ETH, scheme 3): one-time address 0x65D48CdD076b42fd037A5fcDC76F28C9ffDE204d, ephemeral key 1121 bytes, withdrawal data 1504 bytes, all bound into the proof context
+* relayer flips one ML-KEM ciphertext byte: reverted (context mismatch)
+  tx 15: https://sepolia.etherscan.io/tx/0xf0e3f3e163e148fe435979fc25f80a90160fdbf1c8961862137e9a35c2eb764f
+* relayed + announced in 1 tx (scheme 3): gas 996561 (incl. on-chain Groth16 verify and the 1121 byte announcement), stealth ETH 1980000000000000
+* receiver scan (scheme 1): 3 announcements, 2 are mine: ETH 1980000000000000, 0xab1cbD10657E32f45cfc67C345b149928bF013b2 247500000000000000000
+* receiver scan (scheme 3, ERC-8441): 1 scheme 3 announcements, 1 is mine (ETH 1980000000000000), found in 8 ms, one-time key recovered and checked against the address
+  tx 16: https://sepolia.etherscan.io/tx/0x4ade14f4dbfbff86dad2aa722a103fd5731628fde4861e8decb61bc5daf8722e
+* ETH moved out by the one-time key: inbox ETH 122039807439496583
+  tx 17: https://sepolia.etherscan.io/tx/0x99138b8955fc9b1271ee86acaf349aa271cfcb7cac27e634071beada3ce7f3af
+* ETH moved out by the scheme 3 one-time key: tx 0x99138b8955fc9b1271ee86acaf349aa271cfcb7cac27e634071beada3ce7f3af, left at stealth 0
+  tx 18: https://sepolia.etherscan.io/tx/0x433f0623a643bb6242c2d63c0a9410edc666593d755bfe983dc53434941b79bf
+* permit sweep (0 ETH at stealth): gas 286462 paid by relayer, inbox USD 999250000000000000000000, left at stealth 0
+* demo key spent: 11017133364492749 wei (incl. 15000000000000000 wei deposited, of which the change stays in the pool)
+* Sepolia transactions:
+  tx 1: https://sepolia.etherscan.io/tx/0x2dec17bf51a27c1b95e1782561b6f9d54620e7e12c53410460bead536ff75edb
+  tx 2: https://sepolia.etherscan.io/tx/0xac9bc16e76dd70281d7fc56297912ce1ad0a6944587d49f3ae0902b4b5ca4cc3
+  tx 3: https://sepolia.etherscan.io/tx/0xb2a1576ae01b09e88ed78a1fd0d461472878d6234e1c7f8e253b33fefc411b5a
+  tx 4: https://sepolia.etherscan.io/tx/0xb812890495eb5035a62a8c289d5f355c82ddfed4d918953ee34f053d868326b5
+  tx 5: https://sepolia.etherscan.io/tx/0x6895e75369d1a5578d9117f2f5735fc093bb6c765eb12bd2fd917115697cfa9b
+  tx 6: https://sepolia.etherscan.io/tx/0xda812480d6cab0a166a21477eabc860d46c1dee29de269d2dc5194a75cf27e6d
+  tx 7: https://sepolia.etherscan.io/tx/0x45d323feec52130e1b573a84afa4a911afe91c31db73441492b1a5272946487c
+  tx 8: https://sepolia.etherscan.io/tx/0x9a29e038ca99cdf5ed5dc4d5ba40e0e19044ca9822c75bfbc41de809409395b0
+  tx 9: https://sepolia.etherscan.io/tx/0xbdd18e360a73203e3893ea0b453fb2dda9260a35fd8f7d5bb32a2462f39a75af
+  tx 10: https://sepolia.etherscan.io/tx/0x2addd136f4dd69474180f6de3b0aa4b1e72f6a89006e17b90733b052ba5836ee
+  tx 11: https://sepolia.etherscan.io/tx/0x6511fa596dea216c73cb73c5ce44888a90e11069941bb8467902611dd189aef0
+  tx 12: https://sepolia.etherscan.io/tx/0xc3e1ed0a489ce224ca7540c9bc5131d36c05bbbf51b1b477abf475615b35be92
+  tx 13: https://sepolia.etherscan.io/tx/0x1df612e82f3964f7e9b08cf1d4b200a254be26cd746cd8468dfabcf8fcf41b6d
+  tx 14: https://sepolia.etherscan.io/tx/0x26fa874528a5e72b3ea9b9f5694e3c7a81496532bcde9af33369acd90fb1b323
+  tx 15: https://sepolia.etherscan.io/tx/0xf0e3f3e163e148fe435979fc25f80a90160fdbf1c8961862137e9a35c2eb764f
+  tx 16: https://sepolia.etherscan.io/tx/0x4ade14f4dbfbff86dad2aa722a103fd5731628fde4861e8decb61bc5daf8722e
+  tx 17: https://sepolia.etherscan.io/tx/0x99138b8955fc9b1271ee86acaf349aa271cfcb7cac27e634071beada3ce7f3af
+  tx 18: https://sepolia.etherscan.io/tx/0x433f0623a643bb6242c2d63c0a9410edc666593d755bfe983dc53434941b79bf
+E2E OK

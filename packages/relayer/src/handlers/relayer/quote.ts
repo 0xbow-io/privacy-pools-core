@@ -1,5 +1,5 @@
 import { NextFunction, Response } from "express";
-import { Address, getAddress } from "viem";
+import { Address, getAddress, Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   isExceptionToken,
@@ -16,6 +16,7 @@ import {
   encodeWithdrawalData,
   isNative
 } from "../../utils.js";
+import { amountAfterFee, buildStealthMetadata, encodeStealthWithdrawalData } from "../../stealth.js";
 
 // const TIME_20_SECS = 20 * 1000;
 const TIME_60_SECS = 60 * 1000;
@@ -163,11 +164,24 @@ export async function relayQuoteHandler(
       } else {
         feeReceiverAddress = finalFeeReceiverAddress;
       }
-      const withdrawalData = encodeWithdrawalData({
-        feeRecipient: getAddress(feeReceiverAddress),
-        recipient,
-        relayFeeBPS: feeBPS,
-      });
+      const stealth = req.body.stealth as { schemeId?: number; ephemeralPubKey: Hex; viewTag: Hex } | undefined;
+      const withdrawalData = stealth
+        ? encodeStealthWithdrawalData({
+          feeRecipient: getAddress(feeReceiverAddress),
+          recipient,
+          relayFeeBPS: feeBPS,
+          announcement: {
+            schemeId: BigInt(stealth.schemeId ?? 1),
+            ephemeralPubKey: stealth.ephemeralPubKey,
+            // The proof must withdraw exactly `amount`, or the relayer rejects the request (metadata amount check)
+            metadata: buildStealthMetadata(stealth.viewTag, asset, amountAfterFee(amountIn, feeBPS)),
+          },
+        })
+        : encodeWithdrawalData({
+          feeRecipient: getAddress(feeReceiverAddress),
+          recipient,
+          relayFeeBPS: feeBPS,
+        });
       const expiration = Number(new Date()) + EXPIRATION_TIME;
       const relayerCommitment = {
         withdrawalData,
