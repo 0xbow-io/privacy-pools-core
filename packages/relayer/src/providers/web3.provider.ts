@@ -1,20 +1,18 @@
-import { Chain, createPublicClient, createWalletClient, Hex, http, PublicClient, verifyTypedData, WalletClient } from "viem";
+import { createPublicClient, createWalletClient, Hex, http, PublicClient, TransactionReceipt, verifyTypedData, WalletClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import {
-  CONFIG,
-  getSignerPrivateKey
-} from "../config/index.js";
+import { RelayerConfig } from "../config/index.js";
 import { FeeCommitment } from "../interfaces/relayer/common.js";
-import { createChainObject } from "../utils.js";
+import { ChainId } from "../types.js";
+import { createChainObjectFromBrandedChainId } from "../utils.js";
 import { Erc5564AnnouncerAbi, formatWithdrawProof, StealthAnnouncement, StealthRelayerAbi } from "../stealth.js";
 import { Withdrawal, WithdrawalProof } from "@0xbow/privacy-pools-core-sdk";
 
 interface IWeb3Provider {
-  client(chainId: number): PublicClient;
-  getGasPrice(chainId: number): Promise<bigint>;
+  client(chainId: ChainId): Promise<PublicClient>;
+  getGasPrice(chainId: ChainId): Promise<bigint>;
 }
 
-const domain = (chainId: number) => ({
+const domain = (chainId: ChainId) => ({
   name: "Privacy Pools Relayer",
   version: "1",
   chainId,
@@ -34,57 +32,49 @@ const RelayerCommitmentTypes = {
  * Class representing the provider for interacting with several chains
  */
 export class Web3Provider implements IWeb3Provider {
-  chains: { [key: number]: Chain; };
-  clients: { [key: number]: PublicClient; };
-  signers: { [key: number]: WalletClient; };
+  constructor() { }
 
-  constructor() {
-    this.chains = Object.fromEntries(CONFIG.chains.map(chainConfig => {
-      return [chainConfig.chain_id, createChainObject(chainConfig)];
-    }));
-    this.clients = Object.fromEntries(Object.entries(this.chains).map(([chainId, chain]) => {
-      return [
-        chainId,
-        createPublicClient({
-          chain,
-          transport: http(chain.rpcUrls.default.http[0])
-        })];
-    }));
-    this.signers = Object.fromEntries(Object.entries(this.chains).map(([chainId, chain]) => {
-      const account = privateKeyToAccount(getSignerPrivateKey(Number(chainId)) as `0x${string}`);
-      return [
-        Number(chainId),
-        createWalletClient({
-          account,
-          chain,
-          transport: http(chain.rpcUrls.default.http[0])
-        })];
-    }));
-
-  }
-
-  client(chainId: number): PublicClient {
-    const client = this.clients[chainId];
+  /*
+   * Create a Client object for a specific chainId
+   *
+   **/
+  async client(chainId: ChainId): Promise<PublicClient> {
+    const chain = await createChainObjectFromBrandedChainId(chainId);
+    const client = createPublicClient({
+      chain,
+      transport: http(chain.rpcUrls.default.http[0])
+    });
     if (client === undefined) {
       throw Error(`Web3ProviderError::UnsupportedChainId(${chainId})`);
     }
     else return client;
   }
 
-  signer(chainId: number): WalletClient {
-    const signer = this.signers[chainId];
+  async signer(chainId: ChainId): Promise<WalletClient> {
+    const config = new RelayerConfig().chain(chainId);
+    const chainObject = await createChainObjectFromBrandedChainId(chainId);
+    const pkey = await config.signerPrivateKey();
+    const account = privateKeyToAccount(pkey);
+    const signer = createWalletClient({
+      account,
+      chain: chainObject,
+      transport: http(chainObject.rpcUrls.default.http[0])
+    });
     if (signer === undefined) {
       throw Error(`Web3ProviderError::UnsupportedChainId(${chainId})`);
     }
     else return signer;
   }
 
-  async getGasPrice(chainId: number): Promise<bigint> {
-    return await this.client(chainId).getGasPrice();
+  async getGasPrice(chainId: ChainId): Promise<bigint> {
+    const client = await this.client(chainId);
+    return client.getGasPrice();
   }
 
-  async signRelayerCommitment(chainId: number, commitment: Omit<FeeCommitment, 'signedRelayerCommitment'>) {
-    const signer = privateKeyToAccount(getSignerPrivateKey(chainId) as Hex);
+  async signRelayerCommitment(chainId: ChainId, commitment: Omit<FeeCommitment, 'signedRelayerCommitment'>) {
+    const chain = new RelayerConfig().chain(chainId);
+    const pkey = await chain.signerPrivateKey();
+    const signer = privateKeyToAccount(pkey);
     const { withdrawalData, expiration, extraGas, amount, asset } = commitment;
     return signer.signTypedData({
       domain: domain(chainId),
@@ -100,8 +90,10 @@ export class Web3Provider implements IWeb3Provider {
     });
   }
 
-  async verifyRelayerCommitment(chainId: number, commitment: FeeCommitment): Promise<boolean> {
-    const signer = privateKeyToAccount(getSignerPrivateKey(chainId) as Hex);
+  async verifyRelayerCommitment(chainId: ChainId, commitment: FeeCommitment): Promise<boolean> {
+    const chain = new RelayerConfig().chain(chainId);
+    const pkey = await chain.signerPrivateKey();
+    const signer = privateKeyToAccount(pkey);
     const { withdrawalData, asset, expiration, amount, extraGas, signedRelayerCommitment } = commitment;
     return verifyTypedData({
       address: signer.address,
@@ -119,18 +111,19 @@ export class Web3Provider implements IWeb3Provider {
     });
   }
 
+
   /**
    * Stealth path, one tx: relay through the StealthRelayer periphery, which announces in the same tx.
    */
   async relayAndAnnounce(
-    chainId: number,
+    chainId: ChainId,
     stealthRelayer: Hex,
     withdrawal: Withdrawal,
     proof: WithdrawalProof,
     scope: bigint,
-  ): Promise<{ hash: Hex }> {
-    const signer = this.signer(chainId);
-    const { request } = await this.client(chainId).simulateContract({
+  ): Promise<{ hash: Hex; receipt: TransactionReceipt }> {
+    const [signer, client] = await Promise.all([this.signer(chainId), this.client(chainId)]);
+    const { request } = await client.simulateContract({
       address: stealthRelayer,
       abi: StealthRelayerAbi,
       functionName: "relayAndAnnounce",
@@ -138,15 +131,16 @@ export class Web3Provider implements IWeb3Provider {
       args: [withdrawal as { processooor: Hex; data: Hex }, formatWithdrawProof(proof as never), scope],
     });
     const hash = await signer.writeContract(request);
-    return { hash };
+    const receipt = await client.waitForTransactionReceipt({ hash });
+    return { hash, receipt };
   }
 
   /**
    * Stealth path, two txs: announce a withdrawal that was already relayed through the Entrypoint.
    */
-  async announce(chainId: number, announcer: Hex, stealthAddress: Hex, a: StealthAnnouncement): Promise<{ hash: Hex }> {
-    const signer = this.signer(chainId);
-    const { request } = await this.client(chainId).simulateContract({
+  async announce(chainId: ChainId, announcer: Hex, stealthAddress: Hex, a: StealthAnnouncement): Promise<{ hash: Hex }> {
+    const [signer, client] = await Promise.all([this.signer(chainId), this.client(chainId)]);
+    const { request } = await client.simulateContract({
       address: announcer,
       abi: Erc5564AnnouncerAbi,
       functionName: "announce",
@@ -158,3 +152,5 @@ export class Web3Provider implements IWeb3Provider {
   }
 
 }
+
+export const web3Provider = new Web3Provider();

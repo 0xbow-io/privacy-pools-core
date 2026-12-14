@@ -79,6 +79,11 @@ export interface RelayerResponse {
   txSwap?: string;
   /** Optional ERC-5564 announcement tx hash (stealth withdrawals relayed without the periphery) */
   txAnnounce?: string;
+  /**
+   * Set when the withdrawal relayed but the extra-gas swap didn't happen:
+   * the withdrawal stands, only the native-token top-up is missing.
+   */
+  swapError?: string;
   /** Optional error message */
   error?: string;
 }
