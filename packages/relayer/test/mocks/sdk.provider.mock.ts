@@ -15,10 +15,18 @@ export function createSdkProviderMock(overrides?: {
       };
     }),
     broadcastWithdrawal: vi.fn().mockImplementation(async () => {
-      return { hash: "0xTx" };
+      return { hash: "0xTx", receipt: { status: "success", transactionHash: "0xTx", logs: [] } };
     }),
     calculateContext: SdkProvider.prototype.calculateContext,
     verifyWithdrawal: vi.fn().mockResolvedValue(true),
+    getAssetConfig: vi.fn().mockImplementation(async () => {
+      return {
+        pool: "0xPool" as Address,
+        minimumDepositAmount: 0n,
+        vettingFeeBPS: 100n,
+        maxRelayFeeBPS: 10_000n,
+      };
+    }),
     ...(overrides || {}),
   };
 }

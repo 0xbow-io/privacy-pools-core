@@ -1,12 +1,11 @@
 import { Token } from '@uniswap/sdk-core';
 import { FeeAmount } from '@uniswap/v3-sdk';
-import { Account, Address, getAddress, getContract, GetContractReturnType, PublicClient, WriteContractParameters } from 'viem';
+import { Account, Address, getAddress, getContract, GetContractReturnType, Hex, PublicClient, WriteContractParameters } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 
-import { getSignerPrivateKey } from "../../config/index.js";
 import { BlockchainError, RelayerError } from '../../exceptions/base.exception.js';
-import { web3Provider } from '../../providers/index.js';
-import { isFeeReceiverSameAsSigner, isViemError } from '../../utils.js';
+import { web3Provider } from '../web3.provider.js';
+import { isViemError } from '../../utils.js';
 import { IERC20MinimalABI } from './abis/erc20.abi.js';
 import { FactoryV3ABI } from './abis/factoryV3.abi.js';
 import { QuoterV2ABI } from './abis/quoterV2.abi.js';
@@ -16,31 +15,18 @@ import { Command, CommandPair, encodeInstruction, Instruction, Permit2Params } f
 import { FeeTiers, getPermit2Address, getQuoterAddress, getRouterAddress, getV3Factory, INTERMEDIATE_TOKENS, WRAPPED_NATIVE_TOKEN_ADDRESS } from './constants.js';
 import { createPermit2 } from './createPermit.js';
 import { encodePath, hopsFromAddressRoute } from './pools.js';
+import { ChainId } from '../../types.js';
+import { RelayerConfig } from '../../config/index.js';
+import { Quote, QuoteInNativeTokenParams, SwapProvider, SwapWithRefundParams } from '../swap.provider.interface.js';
+import { createModuleLogger } from "../../logger/index.js";
+import { safeChainErrorMessage } from "../../redact.js";
 
 export type UniswapQuote = {
-  chainId: number;
-  addressIn: string;
-  addressOut: string;
+  chainId: ChainId;
+  addressIn: Address;
+  addressOut: Address;
   amountIn: bigint;
 };
-
-type QuoteToken = { amount: bigint, decimals: number; };
-
-export type Quote = {
-  path: (string | FeeAmount)[];
-  in: QuoteToken;
-  out: QuoteToken;
-};
-
-interface SwapWithRefundParams {
-  feeReceiver: `0x${string}`;
-  nativeRecipient: `0x${string}`;
-  tokenIn: `0x${string}`;
-  feeGross: bigint;
-  refundAmount: bigint;
-  chainId: number;
-  feeBase: bigint;
-}
 
 interface CreateInstructionsFeeReceiveerIsRelayer {
   router: { address: Address; };
@@ -64,15 +50,36 @@ function isNullAddress(a: string) {
   return getAddress(a) === ZERO_ADDRESS;
 }
 
-export class UniswapProvider {
+/** Max price movement accepted between quoting and executing the swap, in BPS. */
+export const SWAP_SLIPPAGE_BPS = 100n;
+/** The swap transaction is rejected by the router if mined later than this. */
+export const SWAP_DEADLINE_SECONDS = 300;
+
+/**
+ * Minimum WETH out for the extra-gas swap. The output pays the relayer's gas
+ * refund first and the rest goes to the recipient, so the bound covers both:
+ * the quoted output minus slippage, and never less than the refund. A swap
+ * that can't cover the refund is refused instead of sent to revert.
+ */
+export function swapMinAmountOut(expectedOut: bigint, refundAmount: bigint, slippageBps = SWAP_SLIPPAGE_BPS): bigint {
+  if (expectedOut <= refundAmount) {
+    throw RelayerError.unknown(
+      `Swap would return ${expectedOut} wei, not more than the ${refundAmount} wei gas refund; not swapping`,
+    );
+  }
+  const withSlippage = expectedOut * (10_000n - slippageBps) / 10_000n;
+  return withSlippage > refundAmount ? withSlippage : refundAmount;
+}
+
+export class UniswapProvider implements SwapProvider {
 
   static readonly ZERO_ADDRESS = ZERO_ADDRESS;
 
-  async getTokenInfo(chainId: number, address: Address): Promise<Token> {
+  async getTokenInfo(chainId: ChainId, address: Address): Promise<Token> {
     const contract = getContract({
       address,
       abi: IERC20MinimalABI,
-      client: web3Provider.client(chainId)
+      client: await web3Provider.client(chainId)
     });
     const [decimals, symbol] = await Promise.all([
       contract.read.decimals(),
@@ -81,7 +88,7 @@ export class UniswapProvider {
     return new Token(chainId, address, Number(decimals), symbol);
   }
 
-  getFactory(chainId: number) {
+  async getFactory(chainId: ChainId) {
     const factoryAddress = getV3Factory(chainId);
     if (!factoryAddress) {
       throw RelayerError.unknown(`No Uniswap V3 factory address configured for chain ${chainId}`);
@@ -89,36 +96,40 @@ export class UniswapProvider {
     return getContract({
       address: factoryAddress,
       abi: FactoryV3ABI,
-      client: web3Provider.client(chainId)
+      client: await web3Provider.client(chainId)
     });
   }
 
-  getQuoter(chainId: number) {
+  async getQuoter(chainId: ChainId) {
     return getContract({
       address: getQuoterAddress(chainId),
       abi: QuoterV2ABI,
-      client: web3Provider.client(chainId)
+      client: await web3Provider.client(chainId)
     });
   }
 
-  getPool(chainId: number, poolAddress: `0x${string}`): GetContractReturnType<typeof v3PoolABI, PublicClient> {
+  async getPool(chainId: ChainId, poolAddress: `0x${string}`): Promise<GetContractReturnType<typeof v3PoolABI, PublicClient>> {
     return getContract({
       abi: v3PoolABI,
       address: getAddress(poolAddress),
-      client: web3Provider.client(chainId),
+      client: await web3Provider.client(chainId),
     });
   }
 
-  async quoteNativeToken(chainId: number, addressIn: Address, amountIn: bigint): Promise<Quote> {
+  async quoteNativeToken(params: QuoteInNativeTokenParams): Promise<Quote> {
+    const { chainId, amount: amountIn, tokenAddress: addressIn } = params;
     const weth = WRAPPED_NATIVE_TOKEN_ADDRESS[chainId]!;
+    const wethAddress = getAddress(weth.address);
     // First try direct quote
     try {
-      return await this.quote({
+      const { valueIn, valueOut, path } = await this.quote({
         chainId,
         amountIn,
-        addressOut: weth.address,
+        addressOut: wethAddress,
         addressIn
       });
+
+      return { valueIn, valueOut, path };
     } catch (directError) {
 
       // If direct quote fails, try multi-hop routing
@@ -135,7 +146,7 @@ export class UniswapProvider {
           return await this.quoteMultiHop({
             chainId,
             amountIn,
-            path: [addressIn as Address, intermediateToken, weth.address as Address]
+            path: [addressIn, intermediateToken, wethAddress]
           });
         } catch {
           continue;
@@ -147,8 +158,8 @@ export class UniswapProvider {
     }
   }
 
-  private async poolHasLiquidity(chainId: number, poolAddress: `0x${string}`) {
-    const pool = this.getPool(chainId, poolAddress);
+  private async poolHasLiquidity(chainId: ChainId, poolAddress: `0x${string}`) {
+    const pool = await this.getPool(chainId, poolAddress);
     const [liq, slot0] = await Promise.all([
       pool.read.liquidity(),
       pool.read.slot0()
@@ -164,8 +175,8 @@ export class UniswapProvider {
     return true;
   }
 
-  async findLowestFeePoolForPair(chainId: number, addressIn: string, addressOut: string): Promise<FeeAmount> {
-    const factory = this.getFactory(chainId);
+  async findLowestFeePoolForPair(chainId: ChainId, addressIn: string, addressOut: string): Promise<FeeAmount> {
+    const factory = await this.getFactory(chainId);
     let fee: FeeAmount | undefined;
     for (const candidateFee of FeeTiers) {
       const pool = await factory.read.getPool([
@@ -188,49 +199,66 @@ export class UniswapProvider {
     return fee;
   }
 
-  async quote({ chainId, addressIn, addressOut, amountIn }: UniswapQuote) {
-    const tokenIn = await this.getTokenInfo(chainId, addressIn as Address);
-    const tokenOut = await this.getTokenInfo(chainId, addressOut as Address);
-    const quoterContract = this.getQuoter(chainId);
-
-    const fee = await this.findLowestFeePoolForPair(chainId, addressIn, addressOut);
-    try {
-
-      const quotedAmountOut = await quoterContract.simulate.quoteExactInputSingle([{
-        tokenIn: tokenIn.address as Address,
-        tokenOut: tokenOut.address as Address,
+  async findGreatestOutputForPair({ chainId, addressIn, addressOut, amountIn }: UniswapQuote) {
+    const tokenIn = await this.getTokenInfo(chainId, addressIn);
+    const tokenOut = await this.getTokenInfo(chainId, addressOut);
+    const quoterContract = await this.getQuoter(chainId);
+    // {fee, (amount, sqrtPriceX96After, tickAfter, gasEstimate)}[]
+    const quotedAmountsOut = await Promise.all(FeeTiers.map(async fee => {
+      return quoterContract.simulate.quoteExactInputSingle([{
+        tokenIn: getAddress(tokenIn.address),
+        tokenOut: getAddress(tokenOut.address),
         fee,
         amountIn,
         sqrtPriceLimitX96: 0n,
-      }]);
+      }])
+        .then(({ result }) => ({ fee, result }))
+        .catch(_ => undefined); // some pools dont exist
+    }));
 
-      // amount, sqrtPriceX96After, tickAfter, gasEstimate
-      const [amount, , ,] = quotedAmountOut.result;
+    const sorted = quotedAmountsOut
+      .filter(x => x !== undefined)
+      .sort((a, b) => Number(b.result[0] - a.result[0]));
+
+    return sorted[0];
+  }
+
+  async quote({ chainId, addressIn, addressOut, amountIn }: UniswapQuote): Promise<Quote> {
+
+    const tokenIn = await this.getTokenInfo(chainId, addressIn);
+    const tokenOut = await this.getTokenInfo(chainId, addressOut);
+
+    try {
+      const bestQuote = await this.findGreatestOutputForPair({ chainId, addressIn, addressOut, amountIn });
+      if (bestQuote === undefined) {
+        throw RelayerError.unknown("Couldn't find any direct pool!");
+      }
+      const { fee, result: [amount, , ,] } = bestQuote;
+
       return {
-        path: [tokenIn.address, fee, tokenOut.address],
-        in: {
+        path: [tokenIn.address, fee.toString(), tokenOut.address],
+        valueIn: {
           amount: amountIn, decimals: tokenIn.decimals
         },
-        out: {
+        valueOut: {
           amount, decimals: tokenOut.decimals
         }
       };
     } catch (error) {
       if (error instanceof Error && isViemError(error)) {
-        const { metaMessages, shortMessage } = error;
-        throw BlockchainError.txError((metaMessages ? metaMessages[0] : undefined) || shortMessage);
+        throw BlockchainError.txError(safeChainErrorMessage(error));
       } else {
         throw RelayerError.unknown("Something went wrong while quoting");
       }
     }
   }
 
-  async quoteMultiHop({ chainId, amountIn, path }: { chainId: number, amountIn: bigint, path: Address[]; }): Promise<Quote> {
+  async quoteMultiHop({ chainId, amountIn, path }: { chainId: ChainId, amountIn: bigint, path: Address[]; }): Promise<Quote> {
     if (path.length < 2) {
       throw RelayerError.unknown('Path must contain at least 2 addresses');
     }
 
-    const quoterContract = this.getQuoter(chainId);
+    const quoterContract = await this.getQuoter(chainId);
 
     // Get token info for input and output
     const [tokenIn, tokenOut] = await Promise.all([
@@ -248,7 +276,16 @@ export class UniswapProvider {
     for (const hop of hops) {
       const [tokenA, tokenB] = hop;
       try {
-        const fee = await this.findLowestFeePoolForPair(chainId, tokenA, tokenB);
+        const bestQuote = await this.findGreatestOutputForPair({
+          chainId,
+          addressIn: tokenA,
+          addressOut: tokenB,
+          amountIn
+        });
+        if (bestQuote === undefined) {
+          throw RelayerError.unknown("Couldn't find any direct pool!");
+        }
+        const { fee } = bestQuote;
         const feePath = { token: tokenA, fee };
         pathWithFees.push(feePath);
       } catch {
@@ -262,7 +299,7 @@ export class UniswapProvider {
     // Encode the path for quoteExactInput
     // Path encoding: token0 (20 bytes) + fee0 (3 bytes) + token1 (20 bytes) + fee1 (3 bytes) + token2 (20 bytes)...
     let encodedPath = '0x';
-    const plainPath: (string | FeeAmount)[] = [];
+    const plainPath: string[] = [];
     pathWithFees.forEach((p, i) => {
       const { token, fee } = p;
       encodedPath += token.replace(/^0x/, ""); // Remove '0x' prefix
@@ -270,7 +307,7 @@ export class UniswapProvider {
       if (i < pathWithFees.length - 1) {
         // Add fee as 3 bytes (24 bits)
         encodedPath += fee.toString(16).padStart(6, '0');
-        plainPath.push(fee);
+        plainPath.push(fee.toString());
       }
     });
 
@@ -284,11 +321,11 @@ export class UniswapProvider {
 
       return {
         path: plainPath,
-        in: {
+        valueIn: {
           amount: amountIn,
           decimals: tokenIn.decimals
         },
-        out: {
+        valueOut: {
           amount: amountOut,
           decimals: tokenOut.decimals
         }
@@ -300,11 +337,13 @@ export class UniswapProvider {
     }
   }
 
-  async approvePermit2forERC20(tokenIn: `0x${string}`, chainId: number) {
+  async approvePermit2forERC20(tokenIn: `0x${string}`, chainId: ChainId) {
     //  0) - (this is done only once) - Approve Permit2 to move Relayer's ERC20
-    const relayer = privateKeyToAccount(getSignerPrivateKey(chainId) as `0x${string}`);
+    const config = new RelayerConfig().chain(chainId);
+    const pkey = await config.signerPrivateKey();
+    const relayer = privateKeyToAccount(pkey);
     const PERMIT2_ADDRESS = getPermit2Address(chainId);
-    const client = web3Provider.client(chainId);
+    const client = await web3Provider.client(chainId);
     const erc20 = getContract({
       abi: IERC20MinimalABI,
       address: tokenIn,
@@ -407,22 +446,25 @@ export class UniswapProvider {
     tokenIn,
     encodedPath,
     refundAmount,
-    chainId
-  }: SwapWithRefundParams & { encodedPath: `0x${string}`; }): Promise<WriteContractParameters> {
+    chainId,
+    minAmountOut: requestedMinAmountOut,
+  }: SwapWithRefundParams & { encodedPath: `0x${string}`; minAmountOut?: bigint; }): Promise<WriteContractParameters> {
 
     await this.approvePermit2forERC20(tokenIn, chainId);
+    const config = new RelayerConfig().chain(chainId);
 
-    const minAmountOut = refundAmount;
+    // At least the relayer's gas refund; callers raise it to protect the
+    // recipient's share as well (see swapExactInputForWeth).
+    const minAmountOut = requestedMinAmountOut !== undefined && requestedMinAmountOut > refundAmount
+      ? requestedMinAmountOut
+      : refundAmount;
     const ROUTER_ADDRESS = getRouterAddress(chainId);
     const PERMIT2_ADDRESS = getPermit2Address(chainId);
-    const relayer = privateKeyToAccount(getSignerPrivateKey(chainId) as `0x${string}`);
-    const client = web3Provider.client(chainId);
+    const pkey = await config.signerPrivateKey();
+    const relayer = privateKeyToAccount(pkey);
+    const client = await web3Provider.client(chainId);
 
-    const router = getContract({
-      abi: UniversalRouterABI,
-      address: ROUTER_ADDRESS,
-      client
-    });
+    const router = this.getRouter(ROUTER_ADDRESS, client);
 
     const amountToSwap = feeGross - feeBase;
 
@@ -436,7 +478,7 @@ export class UniswapProvider {
     });
 
     let instructions;
-    if (isFeeReceiverSameAsSigner(chainId)) {
+    if (await config.isFeeReceiverSameAsSigner()) {
       // If feeReceiver is the same as signer, moving coins around is easier
       instructions = UniswapProvider.createInstructionsIfFeeReceiverIsRelayer({
         relayer,
@@ -473,7 +515,8 @@ export class UniswapProvider {
     const params = commandPairs.map(x => x[1]);
 
     try {
-      const { request: simulation } = await router.simulate.execute([commands, params], { account: relayer });
+      const deadline = BigInt(Math.floor(Date.now() / 1000) + SWAP_DEADLINE_SECONDS);
+      const { request: simulation } = await router.simulate.execute([commands, params, deadline], { account: relayer });
       const estimateGas = await client.estimateContractGas(simulation);
 
       const {
@@ -496,13 +539,13 @@ export class UniswapProvider {
         gas: estimateGas * 11n / 10n
       };
     } catch (e) {
-      console.error(e);
+      logger.error("Swap simulation failed", { error: e });
       throw e;
     }
 
   }
 
-  async findSingleOrMultiHopPath(chainId: number, tokenIn: `0x${string}`) {
+  async findSingleOrMultiHopPath(chainId: ChainId, tokenIn: `0x${string}`) {
     const weth = WRAPPED_NATIVE_TOKEN_ADDRESS[chainId]!;
 
     let path: (`0x${string}` | number)[] = [];
@@ -551,14 +594,39 @@ export class UniswapProvider {
     return path;
   }
 
-  async swapExactInputForWeth(params: SwapWithRefundParams) {
-    const { chainId, tokenIn } = params;
+  getRouter(address: Address, client: PublicClient) {
+    return getContract({ abi: UniversalRouterABI, address, client });
+  }
+
+  /**
+   * Picks the swap route by quoting the exact amount being swapped: the direct
+   * pool with the greatest output across fee tiers, else a multi-hop route.
+   */
+  async planSwapForWeth(chainId: ChainId, tokenIn: Address, amountIn: bigint): Promise<{ path: (Address | number)[]; expectedOut: bigint; }> {
+    const weth = getAddress(WRAPPED_NATIVE_TOKEN_ADDRESS[chainId]!.address);
+    const best = await this.findGreatestOutputForPair({ chainId, addressIn: tokenIn, addressOut: weth, amountIn })
+      .catch(() => undefined);
+    if (best) {
+      return { path: [tokenIn, best.fee, weth], expectedOut: best.result[0] };
+    }
     const path = await this.findSingleOrMultiHopPath(chainId, tokenIn);
+    const quoter = await this.getQuoter(chainId);
+    const { result } = await quoter.simulate.quoteExactInput([encodePath(path) as Hex, amountIn]);
+    return { path, expectedOut: result[0] };
+  }
+
+  async swapExactInputForWeth(params: SwapWithRefundParams): Promise<Hex> {
+    const { chainId, tokenIn, feeGross, feeBase, refundAmount } = params;
+    const { path, expectedOut } = await this.planSwapForWeth(chainId, tokenIn, feeGross - feeBase);
+    const minAmountOut = swapMinAmountOut(expectedOut, refundAmount);
     const encodedPath = encodePath(path);
-    const writeContractParams = await this.simulateSwapExactInputForWeth({ ...params, encodedPath });
-    const relayer = web3Provider.signer(chainId);
+    const writeContractParams = await this.simulateSwapExactInputForWeth({ ...params, encodedPath, minAmountOut });
+    const relayer = await web3Provider.signer(chainId);
     const txHash = await relayer.writeContract(writeContractParams);
     return txHash;
   }
-
 }
+
+const logger = createModuleLogger(UniswapProvider);
+
+export const uniswapProvider = new UniswapProvider();

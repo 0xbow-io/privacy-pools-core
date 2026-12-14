@@ -3,59 +3,23 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 vi.mock("../../src/services/privacyPoolRelayer.service.js");
 vi.mock("../../src/providers/web3.provider.js");
 
-// Mock the config module first
-vi.mock("../../src/config/index.js", () => {
-  return {
-    CONFIG: {
-      defaults: {
-        fee_receiver_address: "0x1212121212121212121212121212121212121212",
-        entrypoint_address: "0xe1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
-        signer_private_key: "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
-      },
-      chains: [
-        {
-          chain_id: 31337,
-          chain_name: "localhost",
-          rpc_url: "http://localhost:8545",
-          max_gas_price: "5",
-          supported_assets: [
-            {
-              asset_address: "0x1111111111111111111111111111111111111111",
-              asset_name: "TEST",
-              fee_bps: 1000n,
-              min_withdraw_amount: 200n
-            }
-          ]
-        }
-      ],
-      sqlite_db_path: ":memory:"
-    },
-    getChainConfig: vi.fn().mockReturnValue({
-      chain_id: 31337,
-      chain_name: "localhost",
-      rpc_url: "http://localhost:8545",
-      max_gas_price: "5",
-      supported_assets: [
-        {
-          asset_address: "0x1111111111111111111111111111111111111111",
-          asset_name: "TEST",
-          fee_bps: 1000n,
-          min_withdraw_amount: 200n
-        }
-      ]
-    })
-  };
-});
-
 import { relayRequestHandler } from "../../src/handlers/index.js";
 import { ConfigError, ValidationError, ErrorCode } from "../../src/exceptions/base.exception.js";
 import { privacyPoolRelayer } from "../../src/services/index.js";
 import { web3Provider } from "../../src/providers/index.js";
+import { encodeWithdrawalData } from "../../src/utils.js";
+
+// Create valid withdrawal data
+const validWithdrawalData = encodeWithdrawalData({
+  recipient: "0x1111111111111111111111111111111111111111",
+  feeRecipient: "0x1212121212121212121212121212121212121212", 
+  relayFeeBPS: 1000n
+});
 
 const withdrawalPayload = {
   withdrawal: {
     processooor: "0x5FF137D4b0FDCD49DcA30c7CF57E578a026d2789",
-    data: "0xfeeMismatch",
+    data: validWithdrawalData,
   },
   proof: {
     pi_a: ["0", "0", "0"],
@@ -71,6 +35,14 @@ const withdrawalPayload = {
   publicSignals: ["0", "0", "0", "0", "0", "0", "0", "0"],
   chainId: 31337,
   scope: "0",
+  feeCommitment: {
+    withdrawalData: validWithdrawalData,
+    asset: "0x1111111111111111111111111111111111111111",
+    expiration: Date.now() + 60000,
+    amount: "1000",
+    extraGas: false,
+    signedRelayerCommitment: "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1b",
+  },
 };
 
 function newResMock() {
@@ -107,7 +79,7 @@ describe("relayRequestHandler", () => {
 
   it("gas price below max is ok", async () => {
     const req = { body: { ...withdrawalPayload } };
-    vi.spyOn(web3Provider, "getGasPrice").mockResolvedValue(2n);  // max_gas_price == 5
+    vi.spyOn(web3Provider, "getGasPrice").mockResolvedValue(2000000000n);  // max_gas_price == 5000000000
     vi.spyOn(privacyPoolRelayer, "handleRequest").mockResolvedValue(undefined);
     await relayRequestHandler(req, resMock, nextMock);
     expect(nextMock.mock.calls[0][0]).toEqual(undefined)
@@ -116,13 +88,39 @@ describe("relayRequestHandler", () => {
 
   it("gas price above max is rejected", async () => {
     const req = { body: { ...withdrawalPayload } };
-    vi.spyOn(web3Provider, "getGasPrice").mockResolvedValue(10n);  // max_gas_price == 5
+    vi.spyOn(web3Provider, "getGasPrice").mockResolvedValue(10000000000n);  // max_gas_price == 5000000000
     vi.spyOn(privacyPoolRelayer, "handleRequest").mockResolvedValue(undefined);
     await relayRequestHandler(req, resMock, nextMock);
     const error = nextMock.mock.calls[0][0]
     console.log(error)
     expect(error).toBeInstanceOf(ConfigError)
     expect(error.code).toEqual(ErrorCode.MAX_GAS_PRICE);
+  });
+
+  // The relay is already on-chain when the handler logs it: a missing or
+  // unknown fee commitment must not turn a successful withdrawal into an error.
+  it("returns 200 for a relayed request without a fee commitment", async () => {
+    const { feeCommitment: _omit, ...withoutCommitment } = withdrawalPayload;
+    const req = { body: { ...withoutCommitment } };
+    vi.spyOn(web3Provider, "getGasPrice").mockResolvedValue(2000000000n);
+    vi.spyOn(privacyPoolRelayer, "handleRequest").mockResolvedValue(undefined);
+    await relayRequestHandler(req, resMock, nextMock);
+    expect(nextMock.mock.calls[0][0]).toEqual(undefined);
+    expect(resMock.status.mock.calls[0][0]).toEqual(200);
+  });
+
+  it("returns 200 when post-relay bookkeeping fails (asset not in config)", async () => {
+    const req = {
+      body: {
+        ...withdrawalPayload,
+        feeCommitment: { ...withdrawalPayload.feeCommitment, asset: "0x9999999999999999999999999999999999999999" },
+      },
+    };
+    vi.spyOn(web3Provider, "getGasPrice").mockResolvedValue(2000000000n);
+    vi.spyOn(privacyPoolRelayer, "handleRequest").mockResolvedValue(undefined);
+    await relayRequestHandler(req, resMock, nextMock);
+    expect(nextMock.mock.calls[0][0]).toEqual(undefined);
+    expect(resMock.status.mock.calls[0][0]).toEqual(200);
   });
 
 });

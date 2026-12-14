@@ -5,6 +5,10 @@ export enum ErrorCode {
   // Base errors
   UNKNOWN = "UNKNOWN",
   INVALID_INPUT = "INVALID_INPUT",
+  UNAUTHORIZED = "UNAUTHORIZED",
+  RATE_LIMITED = "RATE_LIMITED",
+  ORIGIN_NOT_ALLOWED = "ORIGIN_NOT_ALLOWED",
+  NOT_FOUND = "NOT_FOUND",
 
   // Withdrawal data assertions
   INVALID_DATA = "INVALID_DATA",
@@ -13,9 +17,14 @@ export enum ErrorCode {
   FEE_RECEIVER_MISMATCH = "FEE_RECEIVER_MISMATCH",
   FEE_MISMATCH = "FEE_MISMATCH",
   FEE_TOO_LOW = "FEE_TOO_LOW",
+  FEE_TOO_HIGH = "FEE_TOO_HIGH",
   CONTEXT_MISMATCH = "CONTEXT_MISMATCH",
   RELAYER_COMMITMENT_REJECTED = "RELAYER_COMMITMENT_REJECTED",
+  REQUEST_IN_FLIGHT = "REQUEST_IN_FLIGHT",
+  RELAY_REVERT_LIMIT = "RELAY_REVERT_LIMIT",
+  RELAY_GAS_TOO_HIGH = "RELAY_GAS_TOO_HIGH",
   INSUFFICIENT_WITHDRAWN_VALUE = "INSUFFICIENT_WITHDRAWN_VALUE",
+  MISMATCHING_WITHDRAWN_VALUE = "MISMATCHING_WITHDRAWN_VALUE",
   ASSET_NOT_SUPPORTED = "ASSET_NOT_SUPPORTED",
 
   // Config errors
@@ -30,12 +39,21 @@ export enum ErrorCode {
   // Contract errors
   CONTRACT_ERROR = "CONTRACT_ERROR",
   TRANSACTION_ERROR = "TRANSACTION_ERROR",
+  TRANSACTION_REVERTED = "TRANSACTION_REVERTED",
+  TRANSACTION_NOT_INCLUDED = "TRANSACTION_NOT_INCLUDED",
+  RELAY_FEE_NOT_RECEIVED = "RELAY_FEE_NOT_RECEIVED",
+  RELAYER_OUT_OF_FUNDS = "RELAYER_OUT_OF_FUNDS",
+  RELAYER_BUSY = "RELAYER_BUSY",
+  RPC_UNAVAILABLE = "RPC_UNAVAILABLE",
+  TRANSACTION_PENDING = "TRANSACTION_PENDING",
 
   // SDK error. Wrapper for sdk's native errors
   SDK_ERROR = "SDK_ERROR",
 
   // Quote errors
   QUOTE_ERROR = "QUOTE_ERROR",
+  UNSUPPORTED_FEATURE = "UNSUPPORTED_FEATURE",
+  AMOUNT_LOW = "AMOUNT_LOW",
 }
 
 /**
@@ -123,6 +141,54 @@ export class ValidationError extends RelayerError {
     );
   }
 
+}
+
+export class RateLimitError extends RelayerError {
+  constructor(
+    message: string,
+    code: ErrorCode = ErrorCode.RATE_LIMITED,
+    details?: Record<string, unknown>,
+  ) {
+    super(message, code, details);
+    this.name = this.constructor.name;
+  }
+
+  public static tooManyRequests(scope: string, retryAfterSec: number): RateLimitError {
+    return new RateLimitError("Too many requests, slow down", ErrorCode.RATE_LIMITED, {
+      scope,
+      retryAfterSec,
+    });
+  }
+}
+
+export class AuthError extends RelayerError {
+  constructor(
+    message: string,
+    code: ErrorCode = ErrorCode.UNAUTHORIZED,
+    details?: Record<string, unknown>,
+  ) {
+    super(message, code, details);
+    this.name = this.constructor.name;
+  }
+
+  public static unauthorized(): AuthError {
+    return new AuthError("Missing or invalid api key", ErrorCode.UNAUTHORIZED);
+  }
+}
+
+export class ForbiddenError extends RelayerError {
+  constructor(
+    message: string,
+    code: ErrorCode = ErrorCode.ORIGIN_NOT_ALLOWED,
+    details?: Record<string, unknown>,
+  ) {
+    super(message, code, details);
+    this.name = this.constructor.name;
+  }
+
+  public static originNotAllowed(): ForbiddenError {
+    return new ForbiddenError("Origin not allowed", ErrorCode.ORIGIN_NOT_ALLOWED);
+  }
 }
 
 export class ZkError extends RelayerError {
@@ -220,6 +286,38 @@ export class WithdrawalValidationError extends RelayerError {
     );
   }
 
+  public static feeTooHigh(details: string) {
+    return new WithdrawalValidationError(
+      "Fee is higher than the maximum allowed by the pool",
+      ErrorCode.FEE_TOO_HIGH,
+      details,
+    );
+  }
+
+  public static revertLimitReached(details: string) {
+    return new WithdrawalValidationError(
+      "Relays for this note reverted too often; try again later",
+      ErrorCode.RELAY_REVERT_LIMIT,
+      details,
+    );
+  }
+
+  public static relayGasTooHigh(details: string) {
+    return new WithdrawalValidationError(
+      "Relay transaction needs more gas than the relayer allows",
+      ErrorCode.RELAY_GAS_TOO_HIGH,
+      details,
+    );
+  }
+
+  public static requestInFlight(details: string) {
+    return new WithdrawalValidationError(
+      "A relay for this note is already being processed",
+      ErrorCode.REQUEST_IN_FLIGHT,
+      details,
+    );
+  }
+
   public static feeMismatch(details: string) {
     return new WithdrawalValidationError(
       "Fee does not match relayer fee",
@@ -252,6 +350,14 @@ export class WithdrawalValidationError extends RelayerError {
     );
   }
 
+  public static withdrawnValueMismatch(details: string) {
+    return new WithdrawalValidationError(
+      "Withdrawn value is too small",
+      ErrorCode.INSUFFICIENT_WITHDRAWN_VALUE,
+      details,
+    );
+  }
+
   public static override assetNotSupported(details: string) {
     return new WithdrawalValidationError(
       "Asset not supported on this chain",
@@ -262,13 +368,22 @@ export class WithdrawalValidationError extends RelayerError {
 }
 
 export class SdkError extends RelayerError {
-  constructor(message: string, details?: Record<string, unknown> | string) {
-    super(message, ErrorCode.SDK_ERROR, details);
+  constructor(message: string, details?: Record<string, unknown> | string, code: ErrorCode = ErrorCode.SDK_ERROR) {
+    super(message, code, details);
     this.name = this.constructor.name;
   }
 
   public static scopeDataError(error: Error) {
     return new SdkError(`SdkError: SCOPE_DATA_ERROR ${error.message}`);
+  }
+
+  public static assetConfigError(error: Error) {
+    return new SdkError(`SdkError: ASSET_CONFIG_ERROR ${error.message}`);
+  }
+
+  /** The asset has no pool on the Entrypoint (all-zero `assetConfig`). */
+  public static assetNotRegistered(details: string) {
+    return new SdkError("SdkError: ASSET_NOT_REGISTERED", details, ErrorCode.ASSET_NOT_SUPPORTED);
   }
 }
 
@@ -283,6 +398,62 @@ export class BlockchainError extends RelayerError {
     return new BlockchainError("Transaction failed", ErrorCode.TRANSACTION_ERROR, details);
   }
 
+  /** The transaction was mined but reverted on-chain. */
+  public static txReverted(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError("Transaction reverted", ErrorCode.TRANSACTION_REVERTED, details);
+  }
+
+  /**
+   * A privately sent transaction was dropped instead of mined: the private
+   * RPC never includes a transaction that would revert.
+   */
+  public static txNotIncluded(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError("Transaction was not included", ErrorCode.TRANSACTION_NOT_INCLUDED, details);
+  }
+
+  /** The relayer wallet can't pay for gas on this chain. Retry later or use another relayer. */
+  public static relayerOutOfFunds(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError(
+      "Relayer is temporarily out of funds on this chain",
+      ErrorCode.RELAYER_OUT_OF_FUNDS,
+      details,
+    );
+  }
+
+  /** Another relayer transaction took the nonce (concurrent sends). Safe to retry. */
+  public static relayerBusy(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError("Relayer is busy, retry in a few seconds", ErrorCode.RELAYER_BUSY, details);
+  }
+
+  /** The chain RPC failed or timed out before anything was sent. Safe to retry. */
+  public static rpcUnavailable(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError("Chain RPC is unavailable, retry later", ErrorCode.RPC_UNAVAILABLE, details);
+  }
+
+  /**
+   * The transaction was sent but its receipt did not arrive in time. It may
+   * still be mined: check the hash before retrying.
+   */
+  public static txPending(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError(
+      "Transaction was sent but not confirmed in time",
+      ErrorCode.TRANSACTION_PENDING,
+      details,
+    );
+  }
+
+  /** The relay receipt does not show the relay fee reaching the fee recipient. */
+  public static relayFeeNotReceived(
+    details?: Record<string, unknown> | string) {
+    return new BlockchainError("Relay fee was not received", ErrorCode.RELAY_FEE_NOT_RECEIVED, details);
+  }
+
 }
 
 export class QuoterError extends RelayerError {
@@ -293,7 +464,36 @@ export class QuoterError extends RelayerError {
 
   public static override assetNotSupported(
     details?: Record<string, unknown> | string) {
-    return new QuoterError("Asset is not supported", ErrorCode.ASSET_NOT_SUPPORTED, details);
+    return new QuoterError("Asset is not supported by quoter", ErrorCode.ASSET_NOT_SUPPORTED, details);
   }
 
+  public static cowQuoterError(
+    details?: Record<string, unknown> | string) {
+    return new QuoterError("CowSwap quote error", ErrorCode.QUOTE_ERROR, details);
+  }
+
+  public static chainNotSupported(
+    details?: Record<string, unknown> | string) {
+    return new QuoterError("Chain is not supported by quoter", ErrorCode.CHAIN_NOT_SUPPORTED, details);
+  }
+
+  public static amountTooLow(
+  details?: Record<string, unknown> | string) {
+    return new QuoterError("Amount to quote is too low", ErrorCode.AMOUNT_LOW, details);
+  }
+
+  public static extraGasNotSupported(
+  details?: Record<string, unknown> | string) {
+    return new QuoterError("Extra gas is not supported", ErrorCode.UNSUPPORTED_FEATURE, details);
+  }
+
+  public static poolConfigUnavailable(
+  details?: Record<string, unknown> | string) {
+    return new QuoterError("Could not read the pool's on-chain configuration", ErrorCode.QUOTE_ERROR, details);
+  }
+
+  public static feeExceedsPoolMax(
+  details?: Record<string, unknown> | string) {
+    return new QuoterError("Quoted fee exceeds the pool's maximum relay fee; withdrawal amount is too small to cover relay costs", ErrorCode.FEE_TOO_HIGH, details);
+  }
 }

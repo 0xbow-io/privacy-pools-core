@@ -17,8 +17,11 @@ import {
   WithdrawPublicSignals,
 } from "./interfaces/relayer/request.js";
 import { FeeDataAbi } from "./types/abi.types.js";
-import { getFeeReceiverAddress, getSignerPrivateKey } from "./config/index.js";
-import { privateKeyToAccount } from "viem/accounts";
+import { ChainId } from "./types.js";
+import { RelayerConfig } from "./config/config.js";
+
+
+export { JSONStringifyBigInt } from "./json.js";
 
 interface WithdrawalData {
   recipient: Address,
@@ -78,6 +81,17 @@ export function parseSignals(
   };
 }
 
+export async function createChainObjectFromBrandedChainId(chainId: ChainId) {
+  const config = new RelayerConfig().chain(chainId);
+  const [chain_name, rpc_url] = await Promise.all([
+    config.chain_name(),
+    config.rpc_url()
+  ]);
+  return createChainObject({
+    chain_id: config.chainId as ChainId, chain_name, rpc_url
+  });
+}
+
 /**
  * Creates a Chain object for the given chain configuration
  * 
@@ -85,7 +99,7 @@ export function parseSignals(
  * @returns {Chain} - The Chain object
  */
 export function createChainObject(chainConfig: {
-  chain_id: number;
+  chain_id: ChainId;
   chain_name: string;
   rpc_url: string;
   native_currency?: { name: string; symbol: string; decimals: number; };
@@ -111,12 +125,6 @@ export function isViemError(error: unknown): error is ViemError {
     ContractFunctionRevertedError.prototype.constructor.name,
   ];
   return viemErrorNames.includes(error?.constructor?.name || "");
-}
-
-export function isFeeReceiverSameAsSigner(chainId: number) {
-  const feeReceiverAddress = getFeeReceiverAddress(chainId);
-  const signerAddress = privateKeyToAccount(getSignerPrivateKey(chainId) as `0x${string}`).address;
-  return feeReceiverAddress.toLowerCase() === signerAddress.toLowerCase();
 }
 
 export function isNative(asset: `0x${string}`) {
