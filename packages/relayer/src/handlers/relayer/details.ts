@@ -37,9 +37,10 @@ const dynamicMinCache = new Map<string, { min: bigint | undefined; expiresAt: nu
  *   minAmount = probe * (probeFeeBPS - base) / (maxRelayFeeBPS - base)
  *
  * Returns undefined when the minimum cannot be computed (quote failure, RPC
- * failure, no probe amount available, or no headroom under the cap). Throws
- * ASSET_NOT_SUPPORTED when the asset has no pool on-chain; that answer is
- * cached by sdkProvider.getAssetConfig.
+ * failure, or no probe amount available). Throws ASSET_NOT_SUPPORTED when the
+ * asset has no pool on-chain, and FEE_BPS_OUT_OF_BOUNDS when baseFeeBPS leaves
+ * no headroom under the cap (no amount can be relayed); both rest on the pool
+ * config, which sdkProvider.getAssetConfig caches.
  */
 async function dynamicMinWithdrawAmount(
   chainId: ChainId,
@@ -57,6 +58,13 @@ async function dynamicMinWithdrawAmount(
   try {
     const { maxRelayFeeBPS, minimumDepositAmount } = await sdkProvider.getAssetConfig(chainId, assetAddress);
     const headroomBPS = maxRelayFeeBPS - baseFeeBPS;
+    if (headroomBPS <= 0n) {
+      throw RelayerError.feeBpsOutOfBounds({
+        message: `Relayer base fee ${baseFeeBPS} BPS is at or above pool maximum ${maxRelayFeeBPS} BPS for asset ${assetAddress}`,
+        baseFeeBPS: baseFeeBPS.toString(),
+        maxRelayFeeBPS: maxRelayFeeBPS.toString(),
+      });
+    }
 
     // ERC20 probes go through external swap quoters, which need a plausible
     // trade size; fall back through configured min, on-chain minimum deposit,
@@ -66,7 +74,7 @@ async function dynamicMinWithdrawAmount(
       probe = 10n ** 18n;
     }
 
-    if (headroomBPS > 0n && probe > 0n) {
+    if (probe > 0n) {
       const { feeBPS: probeFeeBPS } = await quoteService.quoteFeeBPSNative({
         chainId,
         assetAddress,
@@ -79,6 +87,16 @@ async function dynamicMinWithdrawAmount(
     }
   } catch (error) {
     if (error instanceof RelayerError && error.code === ErrorCode.ASSET_NOT_SUPPORTED) {
+      throw error;
+    }
+    if (error instanceof RelayerError && error.code === ErrorCode.FEE_BPS_OUT_OF_BOUNDS) {
+      const { maxRelayFeeBPS } = error.details as { maxRelayFeeBPS: string; };
+      logger.error("Configured fee_bps leaves no room under the pool's max relay fee", {
+        chain_id: chainId,
+        asset: assetAddress,
+        fee_bps: baseFeeBPS.toString(),
+        max_relay_fee_bps: maxRelayFeeBPS,
+      });
       throw error;
     }
     logger.warn("Failed to compute dynamic min withdraw amount", {
@@ -140,6 +158,11 @@ export async function relayerDetailsHandler(
         return next(RelayerError.assetNotSupported({
           message: `Asset ${assetAddress} has no pool on chain ${chainId}`
         }));
+      }
+      // Advertising a minimum here would send clients after an amount that can
+      // never be relayed; refuse so they pick another relayer.
+      if (e instanceof RelayerError && e.code === ErrorCode.FEE_BPS_OUT_OF_BOUNDS) {
+        return next(e);
       }
       throw e;
     }

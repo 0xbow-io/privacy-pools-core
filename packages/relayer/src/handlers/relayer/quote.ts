@@ -103,15 +103,31 @@ export async function relayQuoteHandler(
       });
       return next(QuoterError.poolConfigUnavailable(`Could not read max relay fee for asset ${asset} on chain ${chainId}`));
     }
+    const headroomBPS = maxRelayFeeBPS - assetConfig.fee_bps;
+    if (feeBPS > maxRelayFeeBPS && headroomBPS <= 0n) {
+      // The base fee alone reaches the cap, so no amount fits under it. That is
+      // the relayer's config, not the client's amount: tell clients to use
+      // another relayer instead of sending them after a minimum that doesn't exist.
+      logger.error("Configured fee_bps leaves no room under the pool's max relay fee", {
+        chain_id: chainId,
+        asset,
+        fee_bps: assetConfig.fee_bps.toString(),
+        max_relay_fee_bps: maxRelayFeeBPS.toString(),
+      });
+      return next(
+        RelayerError.feeBpsOutOfBounds({
+          message: `Relayer base fee ${assetConfig.fee_bps} BPS is at or above pool maximum ${maxRelayFeeBPS} BPS for asset ${asset}`,
+          baseFeeBPS: assetConfig.fee_bps.toString(),
+          maxRelayFeeBPS: maxRelayFeeBPS.toString(),
+        }),
+      );
+    }
     if (feeBPS > maxRelayFeeBPS) {
       // The variable part of the fee scales with 1/amount, so the smallest amount
       // that fits under the pool cap at the current gas price is:
       //   amountIn * (feeBPS - base) / (maxRelayFeeBPS - base)
       const variableFeeBPS = feeBPS - assetConfig.fee_bps;
-      const headroomBPS = maxRelayFeeBPS - assetConfig.fee_bps;
-      const suggestedMinAmount = headroomBPS > 0n
-        ? (amountIn * variableFeeBPS + headroomBPS - 1n) / headroomBPS
-        : undefined;
+      const suggestedMinAmount = (amountIn * variableFeeBPS + headroomBPS - 1n) / headroomBPS;
       logger.warn("Quoted fee exceeds pool's max relay fee", {
         chain_id: chainId,
         asset,
@@ -125,7 +141,7 @@ export async function relayQuoteHandler(
           maxRelayFeeBPS: maxRelayFeeBPS.toString(),
           // Smallest withdrawal that fits under the cap at the current gas price;
           // gas moves between quotes, so treat it as a floor, not a guarantee.
-          suggestedMinAmount: suggestedMinAmount?.toString(),
+          suggestedMinAmount: suggestedMinAmount.toString(),
         }),
       );
     }

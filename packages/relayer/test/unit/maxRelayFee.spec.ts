@@ -4,7 +4,7 @@ vi.mock("../../src/services/privacyPoolRelayer.service.js");
 vi.mock("../../src/providers/web3.provider.js");
 
 import { Address } from "viem";
-import { ErrorCode, QuoterError, SdkError } from "../../src/exceptions/base.exception.js";
+import { ErrorCode, QuoterError, RelayerError, SdkError } from "../../src/exceptions/base.exception.js";
 import { relayQuoteHandler } from "../../src/handlers/index.js";
 import { SdkProvider, sdkProvider, web3Provider } from "../../src/providers/index.js";
 import { quoteService } from "../../src/services/index.js";
@@ -87,13 +87,29 @@ describe("relayQuoteHandler max relay fee", () => {
     expect(resMock.status).not.toHaveBeenCalled();
   });
 
-  it("omits the suggested minimum when the cap leaves no room above the base fee", async () => {
+  it.each([
+    ["below", 900n],
+    ["equal to", 1000n],
+  ])("refuses with FEE_BPS_OUT_OF_BOUNDS when the cap is %s the base fee", async (_label, cap) => {
+    // base fee_bps 1000 alone reaches the cap: no amount fits, so there is no minimum to suggest
     mockQuote(1500n);
-    mockAssetConfig(900n); // cap below base fee_bps 1000
+    mockAssetConfig(cap);
+    await relayQuoteHandler(req(), resMock as never, nextMock);
+    const error = nextMock.mock.calls[0][0];
+    expect(error).toBeInstanceOf(RelayerError);
+    expect(error.code).toEqual(ErrorCode.FEE_BPS_OUT_OF_BOUNDS);
+    expect(error.details).toMatchObject({ baseFeeBPS: "1000", maxRelayFeeBPS: cap.toString() });
+    expect(resMock.status).not.toHaveBeenCalled();
+  });
+
+  it("always includes the suggested minimum on FEE_TOO_HIGH", async () => {
+    // smallest headroom: cap 1001, base 1000 -> min = ceil(1000 * 500 / 1) = 500000
+    mockQuote(1500n);
+    mockAssetConfig(1001n);
     await relayQuoteHandler(req(), resMock as never, nextMock);
     const error = nextMock.mock.calls[0][0];
     expect(error.code).toEqual(ErrorCode.FEE_TOO_HIGH);
-    expect(error.details.suggestedMinAmount).toBeUndefined();
+    expect(error.details.suggestedMinAmount).toEqual("500000");
   });
 
   it("maps an asset with no pool to ASSET_NOT_SUPPORTED", async () => {
