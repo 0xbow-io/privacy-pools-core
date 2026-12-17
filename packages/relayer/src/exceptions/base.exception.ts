@@ -106,6 +106,20 @@ export class RelayerError extends Error {
     return new RelayerError("Asset is not supported", ErrorCode.ASSET_NOT_SUPPORTED, details);
   }
 
+  /**
+   * The relayer's base fee_bps for an asset is at or above the pool's on-chain
+   * maxRelayFeeBPS, so no withdrawal amount can be relayed. This is a relayer
+   * misconfiguration (or a cap lowered on-chain), not a client error.
+   */
+  public static feeBpsOutOfBounds(
+    details?: Record<string, unknown> | string) {
+    return new RelayerError(
+      "Relayer base fee is at or above the pool's maximum relay fee; this relayer cannot relay this asset",
+      ErrorCode.FEE_BPS_OUT_OF_BOUNDS,
+      details,
+    );
+  }
+
 }
 
 export class ValidationError extends RelayerError {

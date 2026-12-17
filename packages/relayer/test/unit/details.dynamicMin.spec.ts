@@ -95,11 +95,18 @@ describe("relayerDetailsHandler dynamic minWithdrawAmount", () => {
     expect(minWithdrawAmount).toEqual(CONFIGURED_MIN.toString());
   });
 
-  it("keeps the configured minimum and skips the probe when the cap leaves no headroom", async () => {
-    mockAssetConfig(900n); // below base fee_bps 1000
+  it.each([
+    ["below", 900n],
+    ["equal to", 1000n],
+  ])("refuses with FEE_BPS_OUT_OF_BOUNDS and skips the probe when the cap is %s the base fee", async (_label, cap) => {
+    mockAssetConfig(cap); // base fee_bps 1000
     const quote = mockProbeFee(1500n);
-    const { minWithdrawAmount } = await callDetails();
-    expect(minWithdrawAmount).toEqual(CONFIGURED_MIN.toString());
+    const { minWithdrawAmount, next } = await callDetails();
+    expect(minWithdrawAmount).toBeUndefined();
+    expect(next.mock.calls[0]?.[0]).toMatchObject({
+      code: ErrorCode.FEE_BPS_OUT_OF_BOUNDS,
+      details: { baseFeeBPS: "1000", maxRelayFeeBPS: cap.toString() },
+    });
     expect(quote).not.toHaveBeenCalled();
   });
 

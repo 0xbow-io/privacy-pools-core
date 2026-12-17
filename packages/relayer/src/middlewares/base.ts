@@ -58,8 +58,13 @@ export function errorHandlerMiddleware(
   }
 }
 
-/** Temporary conditions on the relayer's side: the client may retry or use another relayer. */
+/**
+ * Conditions on the relayer's side, not the client's: the client may retry or
+ * use another relayer. FEE_BPS_OUT_OF_BOUNDS lasts until the operator fixes the
+ * config, so retrying the same relayer won't help.
+ */
 const UNAVAILABLE_CODES: ReadonlySet<ErrorCode> = new Set([
+  ErrorCode.FEE_BPS_OUT_OF_BOUNDS,
   ErrorCode.RELAYER_OUT_OF_FUNDS,
   ErrorCode.RELAYER_BUSY,
   ErrorCode.RPC_UNAVAILABLE,

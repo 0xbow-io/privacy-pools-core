@@ -35,6 +35,7 @@ describe("error response shape", () => {
     ["SdkError", SdkError.assetNotRegistered("no pool"), 400],
     ["ZkError", ZkError.invalidProof(), 400],
     ["RelayerError.unknown", RelayerError.unknown("boom"), 400],
+    ["RelayerError.feeBpsOutOfBounds", RelayerError.feeBpsOutOfBounds({ message: "base fee at cap" }), 503],
     ["ValidationError", ValidationError.invalidInput({ message: "bad" }), 400],
     ["ConfigError", ConfigError.default("bad config"), 400],
     ["QuoterError", QuoterError.assetNotSupported("unknown asset"), 400],
